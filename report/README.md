@@ -74,7 +74,7 @@ The repository is private; its Pages site is deliberately public, as authorized 
 
 The workflow also runs on dashboard-code changes and at **00:17, 04:17, 08:17, 12:17, 16:17, 20:17 UTC**. The offset allows the hourly upload to finish and avoids minute-zero congestion. Schedules are best-effort and execute from the default branch. Each build tests Python and JavaScript, checks out current telemetry, generates sanitized output, and uploads only `_site`. Deployment uses GitHub's short-lived Pages/OIDC credentials, not a personal token. No generated-file commits, writes to `telemetry`, or router connections occur. Failed builds leave the previous successful deployment intact.
 
-**Initial publishing limitation:** the development credential was rejected when pushing `.github/workflows/report.yml` because it lacks the `workflow` permission, and it cannot configure Pages. The implementation therefore remains local until a suitably authorized credential pushes it and Pages is enabled. Routine scheduled builds need no personal credential once set up.
+**Initial setup:** source and workflow pushes are authorized, but the available development credential cannot create the Pages site or inspect Actions runs. Complete the one-time setup above as a repository administrator, or grant the setup credential Pages and Actions read/write access. Routine scheduled builds need no personal credential once Pages is configured.
 
 ## Custom domain: status.ghana2026.danquah.dk
 
