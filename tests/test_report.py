@@ -1,0 +1,194 @@
+"""Synthetic tests only: raw/private telemetry must not be checked into main."""
+import csv
+from datetime import datetime, timedelta
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location('report_generator', Path(__file__).parents[1] / 'report/generate.py')
+r = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = r
+SPEC.loader.exec_module(r)
+NOW = r.timestamp('2026-12-06T12:00:00Z')
+BOOT = 'private-boot-id-DO-NOT-PUBLISH'
+
+
+def row(time='2026-12-06T11:00:10Z', probe='icmp', target='8.8.8.8', result='ok', sent='3', received='3', latency='40', uptime='100', boot=BOOT):
+    return [time, boot, uptime, probe, target, 'private-address-DO-NOT-PUBLISH', result,
+            sent if probe == 'icmp' else '', received if probe == 'icmp' else '',
+            latency if probe == 'icmp' else '', latency if probe != 'icmp' else '', '200' if probe == 'https' else '']
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'network-quality').mkdir()
+
+    def write_rows(self, rows, partial=''):
+        text = io.StringIO(newline='')
+        writer = csv.writer(text, lineterminator='\n')
+        writer.writerow(r.HEADER.split(','))
+        writer.writerows(rows)
+        (self.root / 'network-quality/2026-12-06.csv').write_text(text.getvalue() + partial)
+
+    def paired(self, time='2026-12-06T11:00:10Z', **kwargs):
+        return [row(time, target=k, **kwargs) for k in ('8.8.8.8', 'bodil.flab.dk')]
+
+    def analyze(self):
+        samples, boots, _ = r.load(self.root, NOW)
+        end = samples[-1].time
+        start = end.replace(second=0, microsecond=0) + timedelta(minutes=1) - timedelta(days=1)
+        return r.build_window(samples, boots, start, end, 'Test')[0]
+
+    def test_partial_loss_is_reachable_but_degraded(self):
+        self.write_rows(self.paired(result='loss', received='2'))
+        s = self.analyze()
+        self.assertEqual(s['reachability'], 100)
+        self.assertAlmostEqual(s['loss'], 100/3)
+        self.assertEqual(s['impaired_minutes'], 1)
+        self.assertEqual(s['incidents'][0]['kind'], 'path')
+
+    def test_single_target_timeout_is_not_internet_outage(self):
+        self.write_rows([row(result='timeout', received='0', latency=''), row(target='bodil.flab.dk')])
+        s = self.analyze()
+        self.assertEqual(s['failed_minutes'], 0)
+        self.assertEqual(s['incidents'][0]['kind'], 'path')
+
+    def test_dual_timeout_with_healthy_gateway_is_upstream_candidate(self):
+        self.write_rows(self.paired(result='timeout', received='0', latency='') + [row(target='192.168.0.1')])
+        s = self.analyze()
+        self.assertEqual(s['reachability'], 0)
+        self.assertEqual(s['incidents'][0]['kind'], 'upstream')
+
+    def test_gateway_and_public_timeout_is_local_candidate(self):
+        self.write_rows(self.paired(result='timeout', received='0', latency='') + [row(target='192.168.0.1', result='timeout', received='0', latency='')])
+        self.assertEqual(self.analyze()['incidents'][0]['kind'], 'local')
+
+    def test_dual_timeout_without_gateway_is_unclassified(self):
+        self.write_rows(self.paired(result='timeout', received='0', latency=''))
+        self.assertEqual(self.analyze()['incidents'][0]['kind'], 'unclassified')
+
+    def test_missing_minute_is_coverage_gap_not_failure(self):
+        self.write_rows(self.paired() + self.paired(time='2026-12-06T11:02:10Z', uptime='220'))
+        s = self.analyze()
+        self.assertEqual(s['eligible_minutes'], 3)
+        self.assertEqual(s['paired_minutes'], 2)
+        self.assertAlmostEqual(s['coverage'], 200/3)
+        self.assertEqual(s['reachability'], 100)
+        self.assertEqual(s['incidents'][0]['kind'], 'gap')
+
+    def test_one_missing_path_does_not_count_as_good_or_failed(self):
+        self.write_rows([row()])
+        s = self.analyze()
+        self.assertIsNone(s['reachability'])
+        self.assertEqual(s['coverage'], 0)
+        self.assertEqual(s['failed_minutes'], 0)
+
+    def test_unsynced_boot_is_deduplicated_and_sample_time_reconstructed(self):
+        (self.root / 'boot-history.log').write_text(f'unsynced {BOOT}\n2026-12-06T10:00:00Z {BOOT}\n')
+        self.write_rows([row(time='', uptime='3600')])
+        samples, boots, d = r.load(self.root, NOW)
+        self.assertEqual(len(boots), 1)
+        self.assertEqual(r.iso(samples[0].time), '2026-12-06T11:00:00Z')
+        self.assertEqual(d['estimated_rows'], 1)
+
+    def test_unsynced_rows_without_boot_time_are_not_dated(self):
+        self.write_rows([row(time='')])
+        samples, _, d = r.load(self.root, NOW)
+        self.assertFalse(samples)
+        self.assertEqual(d['unresolved_rows'], 1)
+
+    def test_partial_row_invalid_numbers_future_and_duplicates(self):
+        self.write_rows([row(), row(), row(uptime='101', latency='nan'),
+                         row(time='2026-12-07T00:00:00Z', uptime='102'),
+                         row(uptime='103', received='5')], partial='2026-12-06T11:01:')
+        samples, _, d = r.load(self.root, NOW)
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(d['invalid_rows'], 3)
+        self.assertEqual(d['duplicates'], 1)
+
+    def test_unsynced_tls_skip_is_not_service_failure(self):
+        self.write_rows(self.paired() + [row(probe='https', target='danquah.dk', result='clock_unsynced', latency='')])
+        s = self.analyze()
+        https = s['probes'][-1]
+        self.assertEqual(https['valid'], 0)
+        self.assertIsNone(https['reachable'])
+        self.assertFalse(s['incidents'])
+
+    def test_dns_and_http_errors_are_not_dual_path_outages(self):
+        self.write_rows(self.paired() + [row(probe='https', target='danquah.dk', result='http_error', latency='110'),
+                                       row(probe='dns', target='danquah.dk', result='dns_error', latency='120')])
+        s = self.analyze()
+        self.assertEqual({e['kind'] for e in s['incidents']}, {'https', 'dns'})
+        self.assertEqual(s['failed_minutes'], 0)
+
+    def test_episodes_group_only_consecutive_minutes_and_same_kind(self):
+        rows = self.paired(result='loss', received='2')
+        rows += self.paired(time='2026-12-06T11:01:10Z', uptime='160', result='loss', received='2')
+        rows += self.paired(time='2026-12-06T11:03:10Z', uptime='280', result='loss', received='2')
+        self.write_rows(rows)
+        episodes = self.analyze()['incidents']
+        self.assertEqual([e['affected_minutes'] for e in episodes if e['kind'] == 'path'], [1, 2])
+
+    def test_first_boot_is_baseline_later_boots_are_restarts(self):
+        (self.root / 'boot-history.log').write_text('2026-12-05T13:00:00Z first\nunsynced second\n2026-12-06T10:00:00Z second\n')
+        self.write_rows(self.paired())
+        self.assertEqual(self.analyze()['restarts'], 1)
+
+    def test_low_coverage_changes_headline_and_zero_reachability_is_not_green(self):
+        self.write_rows(self.paired() + self.paired(time='2026-12-06T11:10:10Z', uptime='700'))
+        r.generate(self.root, self.root/'sparse', NOW)
+        self.assertIn('Some of the picture is missing.', (self.root/'sparse/index.html').read_text())
+        self.write_rows(self.paired(result='timeout', received='0', latency=''))
+        r.generate(self.root, self.root/'failed', NOW)
+        self.assertIn('card metric danger', (self.root/'failed/index.html').read_text())
+
+    def test_exact_24_hour_window_has_1440_minute_slots(self):
+        self.write_rows(self.paired(time='2026-12-05T11:00:10Z', uptime='1') + self.paired(uptime='86401'))
+        s = self.analyze()
+        self.assertEqual(s['rows'], 2)
+        self.assertEqual(s['eligible_minutes'], 1440)
+
+    def test_percentiles_interpolate(self):
+        self.assertEqual(r.percentile([10, 20], .5), 15)
+        self.assertEqual(r.percentile([10, 20], .95), 19.5)
+        self.assertIsNone(r.percentile([], .95))
+
+    def test_empty_data_builds_with_unknown_not_zero_or_nan(self):
+        payload = r.generate(self.root, self.root/'site', NOW)
+        self.assertIsNone(payload['windows']['day']['reachability'])
+        self.assertEqual(payload['windows']['day']['eligible_minutes'], 0)
+        self.assertIn('No timestamped', (self.root/'site/index.html').read_text())
+        json.loads((self.root/'site/summary.json').read_text())
+
+    def test_window_excludes_older_data(self):
+        self.write_rows(self.paired(time='2026-12-04T11:00:10Z', uptime='1') + self.paired(uptime='172801'))
+        s = self.analyze()
+        self.assertEqual(s['rows'], 2)
+        # The report deliberately keeps the 24h eligibility interval, including its blind gap.
+        self.assertEqual(s['eligible_minutes'], 1440)
+        self.assertLess(s['coverage'], 1)
+
+    def test_publish_only_sanitized_artifacts_and_stale_warning(self):
+        self.write_rows(self.paired())
+        (self.root / 'boot-history.log').write_text(f'2026-12-06T10:00:00Z {BOOT}\n')
+        r.generate(self.root, self.root/'site', NOW + timedelta(hours=5))
+        output = self.root / 'site'
+        self.assertEqual({p.name for p in output.iterdir()}, {'index.html', 'summary.json', '.nojekyll'})
+        for p in output.iterdir():
+            text = p.read_text()
+            self.assertNotIn(BOOT, text)
+            self.assertNotIn('private-address-DO-NOT-PUBLISH', text)
+            self.assertNotIn('{{', text)
+            self.assertNotIn('NaN', text)
+        self.assertIn('Telemetry is delayed', (output/'index.html').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

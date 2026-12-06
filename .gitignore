@@ -1,1 +1,5 @@
 network-quality-*.tar.gz
+_site/
+_telemetry/
+__pycache__/
+*.pyc

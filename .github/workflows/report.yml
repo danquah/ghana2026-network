@@ -1,0 +1,68 @@
+name: Publish connection journal
+
+on:
+  schedule:
+    # After the hourly router upload, away from GitHub's congested minute zero.
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'report/**'
+      - 'tests/**'
+      - '.github/workflows/report.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connection-journal-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test analysis and publication boundaries
+        run: python -m unittest discover -s tests -v
+      - name: Read latest telemetry (never push to this branch)
+        uses: actions/checkout@v4
+        with:
+          ref: telemetry
+          path: _telemetry
+          persist-credentials: false
+      - name: Generate the public report
+        run: python report/generate.py --data _telemetry --output _site
+      - name: Upload only generated, sanitized output
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # One-time prerequisite: Settings -> Pages -> Source -> GitHub Actions.
+      # Enabling Pages on a private repository may require a paid GitHub plan.
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Publish report
+        id: deployment
+        uses: actions/deploy-pages@v4

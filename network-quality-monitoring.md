@@ -42,6 +42,10 @@ utc,boot_id,uptime_s,probe,target,address,result,sent,received,rtt_avg_ms,durati
 
 Use empty fields for values that do not apply. Distinguish a timeout, a DNS or TLS error, and an HTTP error. An absent row is missing data, not a failed probe.
 
+## Report
+
+The [Connection journal](report/README.md) builds a static dashboard from the `telemetry` branch every four hours using GitHub Actions. It reports sampled reachability, weighted packet loss, latency, coverage gaps, service incidents, and deduplicated boot history. Only generated aggregates and boot dates go to GitHub Pages; raw telemetry remains private. See the report guide for the one-time Pages setup and exact metric definitions.
+
 ## Export and analysis
 
 The Beryl pushes complete rows to the private repository's `telemetry` branch at the start of each UTC hour. The branch contains the daily and unsynced CSVs under `network-quality/` and the [boot history](power-outage-monitoring.md) in `boot-history.log`. The upload does not stop or wait for the collector. If GitHub is unreachable, the next scheduled run retries. The microSD files are the source of record.
