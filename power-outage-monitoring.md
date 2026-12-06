@@ -14,6 +14,31 @@ Each line contains a UTC boot time and a kernel boot ID. `unsynced` in place of 
 
 The Beryl also pushes `boot-history.log` to the repository's `telemetry` branch each hour. A power cut cannot be logged while the router is off. The next boot and successful upload report the restart, not the start of the outage.
 
+## Timeline design
+
+Start with a router timeline. The [network collector](network-quality-monitoring.md) already saves probe rows to microSD about once a minute, even when all probes fail. A complete row is a [router heartbeat](GLOSSARY.md#language). Reuse these rows and keep the hourly upload. A separate flush every minute would add 1,440 flushes per day without improving the first timeline.
+
+Build the timeline from the `network-quality/` CSV files and `boot-history.log` on `telemetry`:
+
+1. Use each complete row's `utc`, `boot_id`, and `uptime_s`. If `utc` is blank, estimate it from the dated boot with the same ID plus uptime. Mark estimates. If no dated boot exists, count the sample but do not place it on the timeline.
+2. Group rows into one-minute UTC intervals. Mark an interval green if it has at least one heartbeat, regardless of the probe result. Prefer a logged time over an estimate in the same minute. Mark intervals with no heartbeat gray. Recalculate them when delayed uploads arrive.
+3. Place a restart marker at each known boot after the initial boot. If the preceding boot has a dated heartbeat before the new boot, shade the time between that heartbeat and the new boot as a restart window. Do not count the window as downtime.
+
+### Downstream data
+
+Export intervals with `start_utc` (inclusive), `end_utc` (exclusive), `state`, and `evidence`. Use ISO 8601 UTC times. Do not export boot IDs.
+
+| State | Evidence | Display |
+| --- | --- | --- |
+| `router_seen` | `probe_row` or `estimated_probe_time` | Green on the router track. A heartbeat was recorded; it does not prove the router ran for the full minute. |
+| `unknown` | `no_sample` | Gray. Missing data may be a logging failure, delayed upload, or downtime. |
+| `restart_window` | `boot_history` | Overlay on the router track, not a power state. |
+| `mains_on`, `mains_off` | `mains_monitor` | Green or red on a separate mains track. |
+
+Keep restart markers without a window as UTC point events. Show the latest heartbeat time so a stale upload does not look like a current outage.
+
+For a true red/green mains timeline, use a battery-backed monitor or UPS that records both mains loss and restoration during a cut. Build the mains intervals from those events and use gray where the monitor has no coverage. A router restart alone never makes an interval red.
+
 ## Check the logger
 
 ```sh
