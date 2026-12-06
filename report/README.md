@@ -1,71 +1,82 @@
-# Connection journal
+# Network dashboard
 
-A static, self-contained report generated from the private `telemetry` branch. No Python packages, chart CDNs, web fonts, analytics, server, or router changes are required. The published output is only `index.html`, `summary.json`, and `.nojekyll`; it contains aggregates and boot dates, **not raw samples, boot IDs, client information, or deploy keys**.
+An interactive, client-side historical explorer built from the private `telemetry` branch. Inspired by monitoring dashboards rather than a narrative report. The generated page is self-contained: no chart service, web fonts, analytics, backend, or browser network requests.
 
-## Design
+## Controls
 
-A calm, dark field journal rather than a green/red uptime scoreboard:
+- **Time range:** 24h / 7d / 30d / all; explicit UTC start/end inputs; previous-range and zoom-out buttons.
+- **Main chart:** latency, packet loss, or reachability/success. Toggle individual probes; choose automatic, 1m, 5m, 15m, or 1h aggregation. Automatic aggregation targets about 150 points; a 3,000-bin safety limit applies to explicit intervals on long ranges.
+- **Investigation:** hover for values, click to pin, drag a horizontal selection to zoom, double-click to reset. Arrow keys move the inspector; Enter pins; Escape dismisses it.
+- **Overview:** full-history context with a selected-range overlay. Drag to select a range; Enter shows all history. The overview signal is combined public packet loss.
+- **Probe history:** worst-state blocks, with missing-coverage stripes. Click a block to focus it.
+- **Probe table:** sortable statistics, with probe-name buttons to toggle chart visibility.
+- **Events:** filter by network/service/boot/gap, search, paginate, and click a row to inspect the surrounding 15 minutes. Keyboard Enter/Space works too. Boot records are also chart annotations; the restart card links to the full boot history.
+- **Shareable investigations:** range, chart metric, and selected probes are stored in the URL fragment. All history remains available without another server request.
+- **Analysis:** observations recompute for the selected range. Dated, manually maintained notes in `report/analysis.json` remain available in a collapsed section. Notes are not automatically written by an LLM on the router or on GitHub Actions, and do not silently become current facts as new data arrives.
 
-1. Reachability, public packet loss, observed restarts, and paired sample coverage.
-2. A five-lane check timeline. Color shows the worst observed result in each bin, not its duration; stripes flag incomplete ping coverage.
-3. Google and Bodil latency trends, plus median and P95 for every probe.
-4. Consecutive affected sampling minutes grouped into evidence-led episodes.
-5. A full-history boot panel, explicitly separated from confirmed power outages.
+Routine build cadence and methodology are in the footer, not a banner. Warnings appear only for stale/missing data or excluded measurements. The layout adapts to phones. JavaScript is required for the explorer; `summary.json` also supplies static 24h/7d/all statistics.
 
-Last 24h / 7 days / all-records tabs work locally with JavaScript. The default 24h view and all explanatory text work without it. The layout supports phones, keyboard-operated tabs, reduced dependencies, and print. Tooltips supplement—not replace—visible explanations. An aggregate JSON download includes all detected episodes, not just the six most recent shown in each view.
+## Data and metric definitions
 
-## Analysis contract
+Published output is `index.html`, `summary.json`, and `.nojekyll`. It exposes **derived per-minute measurements, aggregate statistics, and boot dates**. No raw CSV rows, boot identifiers, addresses from the logs, client details, deploy keys, or credentials are included. A minute containing only one measurement naturally has the same numeric value as that measurement; the performance timeline is intentionally public, not anonymized beyond removing identifiers.
 
-- Windows end at the latest timestamped sample. Each 24h/7d window covers at most 1,440/10,080 UTC minute buckets. The page shows the exact last-sample and build times. Data over two hours old **at build time** is flagged; a published build older than six hours gets an additional warning in the browser. The report never pretends to be live.
-- Coverage starts at the first network measurement, not the earliest boot. Time before installation is excluded. A short dataset cannot establish weekday/hour patterns or a long-term SLA.
-- Internet reachability requires usable measurements from **both** public ping targets in the same UTC minute. A paired minute is reachable if either target receives at least one reply. This is sampled reachability, not continuous uptime. `probe_error`, missing rows, and unsynced HTTPS skips are unknown, not failures.
-- Packet loss is weighted by actual packets sent, not by an average of percentages. Partial loss remains reachable and is also surfaced as degradation.
-- Both public targets unanswered + responsive gateway: possible upstream interruption. All three unanswered: possible local-link interruption. Missing gateway evidence: unclassified. Neither establishes the failure's exact cause. A single target failing is a path/target issue, not a whole-internet outage.
-- DNS and HTTPS failures are separate service episodes. Bodil and `danquah.dk` share a host and are not independent providers. ICMP may be filtered or deprioritized.
-- Consecutive affected UTC minutes of the same kind form an episode. A one-minute timestamp is a sampling bucket, **not an outage start/end measurement**. Gaps with no usable ICMP samples form monitoring-gap episodes. Partial coverage is shown separately.
-- Latency is the median/P95 of recorded probe-average RTTs (ICMP), or elapsed request durations (DNS/HTTPS), not individual-packet quantiles. The trend chart uses time-bin medians; missing/unanswered bins break the line. Successful replies from partially lossy ping probes are included. Failed DNS/HTTPS attempts with a recorded duration are included in those duration statistics.
-- Boots are deduplicated by ID; `unsynced` plus a dated record is one boot. The first dated boot is treated as a baseline, later dated boots as observed restarts. Unknown-time boots remain visible as a count but are not assigned to a window. No power outage duration or confirmed mains outage count is calculated.
-- Unsynced network rows are dated only when a matching boot ID has a known boot time, using boot time + monotonic uptime, and are explicitly counted as estimated. Unresolvable rows are excluded and disclosed. CSV headers, numeric fields, packet counts, results, timestamps, duplicates, and complete final lines are checked. Invalid-row counts are visible.
+`summary.json` schema version 2 includes compact history rows with the following columns:
 
-Minute alignment is deliberately conservative, but sequential probes around a UTC minute boundary can land in different buckets. Poor alignment lowers paired coverage rather than manufacturing a network outage. A future collector cycle ID would improve this (see below).
+```
+UTC minute since epoch, probe index, recorded checks, usable checks,
+reachable/OK checks, packets sent, packets received, median latency ms, worst state
+```
 
-## Local build
+Probe indices refer to the included probe metadata. State codes are unknown / OK / degraded / no reply. A missing row is not a zero-valued measurement.
 
-Keep raw telemetry outside the source checkout. This does not switch branches or write to `telemetry`:
+- **Windows:** end at the last recorded sample, not the current time. A 24h range contains at most 1,440 UTC minute slots. Presets clip to collection start when there is less history; “All” also includes earlier boot records. Pre-installation time is excluded from coverage and monitoring-gap events. Both data time and build time remain visible.
+- **Reachability:** a paired minute requires usable measurements from both public ICMP probes. It is reachable if either target had a reply. This is sampled reachability, not continuous uptime. Multiple checks in one minute retain both their packet totals and their worst observed state; a successful reply is not erased by another failed check.
+- **Coverage:** paired public-probe minutes divided by eligible minutes. Missing rows, probe execution errors, and pre-clock-sync HTTPS skips are unknown, not failed. Low coverage is surfaced in the analysis even if sampled reachability is 100%.
+- **Packet loss:** total lost packets divided by total sent packets. Partial loss remains reachable and is also counted as degradation. Top-line loss combines both public probes independently of chart visibility. Chart toggles affect the chart, not the top-line metrics or event classifications.
+- **Latency:** median/P95 across per-minute medians of recorded probe-average RTT (ICMP) or elapsed request duration (DNS/HTTPS). Not individual-packet quantiles. Request failures with durations are included. Chart latency bins take the median of those minute values; loss bins are weighted by sent packets. Empty/unanswered latency bins break the line.
+- **Events:** consecutive same-kind affected UTC minutes become an episode. Both public paths unanswered plus a responding gateway suggests upstream trouble; all three unanswered suggests local-link trouble; a missing gateway leaves the cause unclassified. Neither proves a power cut. A single target failing remains a path issue. DNS/HTTPS failures are separate. A missing-data event means no usable ICMP observations, not internet downtime. Counts are affected sampling minutes, not outage start/end measurements.
+- **Probe history:** block color shows the worst observed result, not a failure lasting the whole block. Stripes identify incomplete ping coverage. DNS/HTTPS normally run every five minutes and do not have a one-minute coverage expectation. Bodil and the website share a host; they are not independent providers.
+- **Boots:** deduplicate by private ID before publishing dates. The first dated boot is a baseline; only later dated boots count as observed restarts. Unknown-time boots remain a count, not an invented date. No confirmed mains-outage count or power-off duration is calculated.
+- **Clock/data quality:** timestamp unsynced rows only if a matching known boot time allows boot-time-plus-uptime reconstruction. Disclose estimated, unresolvable, invalid, and duplicate rows. Import complete CSV lines only; validate schema, numeric fields, packet counts, results and timestamps. Flag telemetry over two hours behind at build time, and builds over six hours old in the browser.
+
+Sequential probes can cross UTC minute boundaries. This conservatively lowers paired coverage rather than manufacturing an outage. A future collector cycle ID would improve pairing. Client Wi-Fi reception, bandwidth, and actual mains power are not measured.
+
+## Build and tests
+
+Python uses only its standard library; browser code has no dependencies. Node 24 runs client-model tests.
 
 ```sh
 git fetch origin telemetry
 data=$(mktemp -d)
 git archive origin/telemetry | tar -x -C "$data"
 python3 -m unittest discover -s tests -v
+node --test tests/dashboard.test.cjs
 python3 report/generate.py --data "$data" --output _site
 # Open _site/index.html directly; no server needed.
 ```
 
-For reproducible output, add `--now 2026-12-06T10:00:00Z`. Don't check `_site` or the raw data into `main`.
+Add `--now 2026-12-06T10:00:00Z` for reproducible output. Keep raw telemetry outside the source checkout. `_site/` and `_telemetry/` are ignored. The generator does not switch branches or push data.
 
-## GitHub Pages: one-time setup
+## GitHub Pages setup
 
-The repository is private. **The generated Pages site can be public even though the source repository is private.** Publication intentionally exposes aggregate reliability metrics and recorded boot timestamps. Do not copy raw data into the Pages artifact. GitHub Pages for private repositories requires a compatible GitHub plan; public availability and private-site access controls depend on that plan.
+The repository is private; its Pages site can be public. Publication intentionally exposes the performance timeline and recorded boot timestamps. Private-repository Pages requires an eligible GitHub plan. Do **not** make the telemetry repository public as a workaround.
 
-1. In [Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), set **Build and deployment → Source → GitHub Actions**. Enable Pages first if prompted. If the plan does not support Pages on this private repository, use an eligible plan or a separate public, aggregate-only publishing repository; do **not** make this telemetry repository public as a workaround.
-2. Confirm Actions is enabled, and that the `github-pages` deployment environment allows `main` (with no required approval if fully unattended publication is wanted).
-3. Open **Actions → Publish connection journal → Run workflow** on `main`.
-4. The intended URL is **https://danquah.github.io/ghana2026-network/**. The deployment job's `page_url` is authoritative, particularly if account-level custom domains are configured.
+1. In [Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable Pages and select **GitHub Actions** as the deployment source.
+2. Ensure Actions is enabled and the `github-pages` deployment environment allows unattended deployment from `main`.
+3. Run **Actions → Publish network dashboard → Run workflow** on `main`.
+4. Expected URL: **https://danquah.github.io/ghana2026-network/**. The deployment job's `page_url` is authoritative if account-level custom domains are configured.
 
-The workflow also runs on report-code changes and at **00:17, 04:17, 08:17, 12:17, 16:17, and 20:17 UTC**. The 17-minute offset leaves time for the hourly router upload and avoids minute-zero scheduling congestion. GitHub schedules are best-effort, not a clockwork SLA. Scheduled runs execute from the default branch. For public repositories, GitHub can disable schedules after 60 days of inactivity; check Actions if moving publication to a public repo.
+The workflow also runs on dashboard-code changes and at **00:17, 04:17, 08:17, 12:17, 16:17, 20:17 UTC**. The offset allows the hourly upload to finish and avoids minute-zero congestion. Schedules are best-effort and execute from the default branch. Each build tests Python and JavaScript, checks out current telemetry, generates sanitized output, and uploads only `_site`. Deployment uses GitHub's short-lived Pages/OIDC credentials, not a personal token. No generated-file commits, writes to `telemetry`, or router connections occur. Failed builds leave the previous successful deployment intact.
 
-Each build checks out fresh `main` source and fresh `telemetry`, runs synthetic tests, generates sanitized output, and uploads only `_site`. Deployment uses GitHub's short-lived Pages/OIDC credentials. No personal token or new router secret is required for routine builds. Builds never commit generated files, never push to `telemetry`, and never connect to the router. A failed build leaves the last successful site intact. Review the build timestamp if publication stops.
+**Initial publishing limitation:** the development credential was rejected when pushing `.github/workflows/report.yml` because it lacks the `workflow` permission, and it cannot configure Pages. The implementation therefore remains local until a suitably authorized credential pushes it and Pages is enabled. Routine scheduled builds need no personal credential once set up.
 
-## Router improvements, in priority order
+## Router improvements
 
-The current collector is enough for the first report. No live router changes are required to publish it. The router was not reachable from the report development environment, so none of these changes has been installed or asserted to work on its firmware.
+None is needed to use the current dashboard. The development environment cannot reach `192.168.10.1`; no live changes were deployed.
 
-1. **Add a cycle ID and probe start time.** Use boot ID + monotonic scheduled tick as a private cycle ID, and record probe start/end uptime. This pairs sequential pings reliably across minute boundaries and shows collector delays. Keep boot IDs out of the public output. Version the CSV schema; retain support for existing files.
-2. **Persist a small router-health heartbeat every minute**, separate from network probes. Include boot ID, uptime, clock-synced state, resolved WAN device, carrier/link state, presence of a default route, RX/TX/error/drop counters, available memory, load, and microSD mount/free-space state. Use `ubus call network.interface.wan status` to discover the actual device rather than guessing `eth0`; first confirm operating mode and routing roles. No client MACs, SSIDs, external IPs, credentials, or packet payloads are needed. Reuse the existing microSD-only, complete-row, fsync, locking, and upload safeguards. A heartbeat while public probes fail helps distinguish router-alive/uplink-down from a missing collector. It still cannot record while the router is off or storage is broken. Measure write/CPU overhead before deployment.
-3. **Add one independent five-minute HTTPS check** returning a small known response (for example a well-defined HTTP 204 endpoint at another provider), with TLS verification, no body download, explicit status expectations, and strict timeouts. The current sole HTTPS target shares Bodil's server; a second provider makes service-vs-connection failures easier to separate. Also optionally record an explicit query to an independent DNS resolver alongside—not instead of—the configured resolver. Count pre-sync TLS checks as skipped. This adds only hundreds of small requests per day, not speed tests or bulk downloads.
-4. **Preserve reboot context.** Copy the installed boot logger and its init script into this repository at the next local session; their source currently lives only on the router/session record. Record an explicit planned-reboot marker before maintenance. Check whether this hardware/firmware exposes a reliable reset reason, but do not assume one exists. If supported by the MTN router's documented local API, modem uptime and radio signal metrics would help distinguish modem restarts and weak cellular service; don't scrape credentials or invent an endpoint.
+1. **Cycle ID and start/end uptime per probe.** A boot ID plus scheduled tick would pair sequential probes across UTC minute boundaries and expose delayed collection. Keep identifiers private; version the CSV schema and preserve existing imports.
+2. **One-minute router-health heartbeat**, separate from probes: uptime, clock state, actual WAN device, carrier/link, default route presence, RX/TX/error/drop counters, available memory/load, and microSD mount/free-space state. Discover the device with `ubus call network.interface.wan status` after confirming routing roles. No client MACs, SSIDs, external addresses, credentials or packet payloads are needed. Reuse microSD-only writes, locks, fsync, complete-line uploads and strict timeouts. This would add useful WAN/link and router-health series to the dashboard. It still cannot log while off or with broken storage; check write and CPU overhead first.
+3. **Independent five-minute HTTPS check** at a different provider, with a tiny known response/status, verified TLS and strict timeout. The current website shares Bodil's server. Optionally add an explicit query to an independent DNS resolver alongside—not instead of—the configured resolver. Skip TLS before clock sync; no bulk speed tests.
+4. **Reboot context:** back up and commit the installed boot logger source at the next local session. Mark planned maintenance reboots. Check whether the hardware exposes a reliable reset reason rather than assuming it does. If the MTN router has a documented local API, modem uptime and radio metrics would help, but no endpoint or credentials are assumed.
 
-Before deploying enhancements: back up the card and scripts, test the BusyBox commands on OpenWrt, verify missing-card behavior and timeouts, validate new and old CSV imports, check hourly upload preservation, and perform a **planned**, annotated restart only with permission. Keep the current collection uninterrupted while evaluating changes.
-
-For now, boot history remains our only power evidence. More local software cannot turn it into a mains-power measurement, and the report deliberately does not pretend otherwise.
+Before deploying: back up scripts/card, verify BusyBox support, test missing storage and timeouts, validate new and old CSV imports, check uploads, and obtain permission for an annotated restart. Existing collection should continue uninterrupted. Boot history remains the only power evidence.

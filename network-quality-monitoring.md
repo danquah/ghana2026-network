@@ -42,9 +42,9 @@ utc,boot_id,uptime_s,probe,target,address,result,sent,received,rtt_avg_ms,durati
 
 Use empty fields for values that do not apply. Distinguish a timeout, a DNS or TLS error, and an HTTP error. An absent row is missing data, not a failed probe.
 
-## Report
+## Dashboard
 
-The [Connection journal](report/README.md) builds a static dashboard from the `telemetry` branch every four hours using GitHub Actions. It reports sampled reachability, weighted packet loss, latency, coverage gaps, service incidents, and deduplicated boot history. Only generated aggregates and boot dates go to GitHub Pages; raw telemetry remains private. See the report guide for the one-time Pages setup and exact metric definitions.
+The [network dashboard](report/README.md) builds an interactive historical explorer from the `telemetry` branch every four hours using GitHub Actions. It supports custom time ranges, chart zoom and hover inspection, probe selection, latency/loss/success metrics, searchable events, and range-specific analysis. Only derived per-minute measurements, aggregate statistics, and boot dates go to GitHub Pages; raw CSVs and boot identifiers remain private. See the dashboard guide for the one-time Pages setup and metric definitions.
 
 ## Export and analysis
 

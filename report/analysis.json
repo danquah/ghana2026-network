@@ -1,0 +1,6 @@
+[
+  {
+    "time": "2026-12-06T10:00:00Z",
+    "text": "5–6 Dec, 22:20–09:59 UTC: the local gateway replied without recorded loss. The two public paths lost 21 of 4,200 packets combined; at least one replied in all 700 paired minutes. The pattern is consistent with intermittent public-path degradation rather than a Beryl restart. It does not identify MTN, radio conditions, or a remote host as the cause. One HTTPS check timed out at 09:58. The latest recorded Beryl boot is 4 Dec, 19:23 UTC. Revisit this hypothesis as more data arrives."
+  }
+]

@@ -1,0 +1,74 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const m = require('../report/dashboard.js');
+const base = 29942400;
+const stamp = t => new Date(t * 60000).toISOString();
+const point = (t, p, {received = 3, sent = 3, state = 1, latency = 40, usable = 1, ok = received > 0 ? 1 : 0} = {}) => [t, p, 1, usable, ok, sent, received, latency, state];
+function data(points, boots = []) {
+  return {collection_started_at: stamp(base), history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https'}))}, boots: {known_times: boots.map(stamp)}};
+}
+function summarize(points, end = base, boots = []) {
+  const d = data(points, boots);
+  return m.summarize(d, m.indexData(d), base, end);
+}
+test('partial packet loss stays reachable but degraded, with weighted loss', () => {
+  const s = summarize([point(base, 1, {received: 1, state: 2}), point(base, 2)]);
+  assert.equal(s.reachability, 100); assert.equal(s.impaired, 1); assert.equal(s.loss, 100 * 2 / 6);
+  assert.equal(s.events[0].kind, 'path');
+});
+test('dual timeout plus gateway reply is an upstream candidate, not confirmed power loss', () => {
+  const s = summarize([point(base, 0), point(base, 1, {received: 0, state: 3, latency: null}), point(base, 2, {received: 0, state: 3, latency: null})]);
+  assert.equal(s.failed, 1); assert.equal(s.reachability, 0); assert.equal(s.events[0].kind, 'upstream');
+});
+test('missing data lowers coverage but does not reduce sampled reachability', () => {
+  const s = summarize([point(base, 1), point(base, 2), point(base + 2, 1), point(base + 2, 2)], base + 2);
+  assert.equal(s.paired, 2); assert.equal(s.coverage, 200 / 3); assert.equal(s.reachability, 100);
+  assert.equal(s.events.filter(e => e.kind === 'gap')[0].count, 1);
+});
+test('one missing path is neither a success nor a paired failure', () => {
+  const s = summarize([point(base, 1)]); assert.equal(s.paired, 0); assert.equal(s.reachability, null); assert.equal(s.failed, 0);
+});
+test('service errors do not become internet outages; clock skips stay unknown', () => {
+  const s = summarize([point(base, 1), point(base, 2), point(base, 3, {sent: 0, received: 0, ok: 0, state: 2}), point(base, 4, {sent: 0, received: 0, ok: 0, usable: 0, state: 0, latency: null})]);
+  assert.equal(s.failed, 0); assert.equal(s.probes[3].failures, 1); assert.equal(s.probes[4].failures, 0);
+  assert.deepEqual(s.events.map(e => e.kind), ['dns']);
+});
+test('boot baseline excluded from restarts, retained as an event', () => {
+  const s = summarize([], base + 2, [base, base + 1]); assert.equal(s.restarts, 1);
+  assert.equal(s.events.filter(e => e.kind === 'boot').length, 1);
+  assert.equal(s.events.filter(e => e.kind === 'baseline').length, 1);
+});
+test('time slicing excludes out-of-range data and retains the final minute', () => {
+  const d = data([point(base - 1, 1), point(base, 1), point(base + 1, 1)]);
+  assert.equal(m.summarize(d, m.indexData(d), base, base).probes[1].samples, 1);
+});
+test('pre-installation time is not a gap or coverage denominator', () => {
+  const d = data([point(base, 1), point(base, 2)]), s = m.summarize(d, m.indexData(d), base - 500, base);
+  assert.equal(s.expected, 1); assert.equal(s.coverage, 100); assert.equal(s.events.length, 0);
+});
+test('consecutive same-kind minutes form episodes without spanning blind gaps', () => {
+  const points = [0, 1, 3].flatMap(n => [point(base + n, 1, {received: 2, state: 2}), point(base + n, 2)]);
+  const s = summarize(points, base + 3);
+  assert.deepEqual(s.events.filter(e => e.kind === 'path').map(e => e.count), [1, 2]);
+});
+test('empty network history yields unknown, not zero reachability', () => {
+  const d = data([]); d.collection_started_at = null;
+  const s = m.summarize(d, m.indexData(d), base, base + 10);
+  assert.equal(s.expected, 0); assert.equal(s.reachability, null); assert.equal(s.loss, null); assert.equal(s.coverage, null);
+});
+test('chart bins preserve null gaps and use packet-weighted loss', () => {
+  const rr = [point(base, 1), point(base + 2, 1, {received: 1, state: 2})];
+  const bins = m.buckets(rr, base, base + 2, 1, 'latency'); assert.equal(bins[1].value, null);
+  const combined = m.buckets(rr, base, base + 2, 5, 'loss'); assert.equal(combined[0].value, 100 * 2 / 6);
+});
+test('latency percentiles operate on minute medians', () => {
+  const s = summarize([point(base, 1, {latency: 10}), point(base + 1, 1, {latency: 20})], base + 1);
+  assert.equal(s.probes[1].median, 15); assert.equal(s.probes[1].p95, 19.5);
+});
+test('mixed results from the same probe-minute retain reachability and worst-state warning', () => {
+  const s = summarize([[base, 1, 2, 2, 1, 6, 3, 40, 3], point(base, 2)]);
+  assert.equal(s.reachability, 100); assert.equal(s.impaired, 1); assert.equal(s.failed, 0);
+});
+test('aggregation limits huge SVGs and honors explicit fine resolution when safe', () => {
+  assert.equal(m.interval(100, 1), 1); assert.equal(m.interval(100000, 1) >= 34, true);
+});

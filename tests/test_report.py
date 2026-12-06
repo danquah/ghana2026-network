@@ -141,13 +141,30 @@ class ReportTest(unittest.TestCase):
         self.write_rows(self.paired())
         self.assertEqual(self.analyze()['restarts'], 1)
 
-    def test_low_coverage_changes_headline_and_zero_reachability_is_not_green(self):
+    def test_explorer_contains_history_and_no_editorial_report_sections(self):
         self.write_rows(self.paired() + self.paired(time='2026-12-06T11:10:10Z', uptime='700'))
-        r.generate(self.root, self.root/'sparse', NOW)
-        self.assertIn('Some of the picture is missing.', (self.root/'sparse/index.html').read_text())
-        self.write_rows(self.paired(result='timeout', received='0', latency=''))
-        r.generate(self.root, self.root/'failed', NOW)
-        self.assertIn('card metric danger', (self.root/'failed/index.html').read_text())
+        payload = r.generate(self.root, self.root/'explorer', NOW)
+        self.assertEqual(len(payload['history']['points']), 4)
+        self.assertEqual(payload['history']['columns'][0], 'minute')
+        html = (self.root/'explorer/index.html').read_text()
+        for control in ('range-form', 'plot', 'overview', 'probe-toggles', 'event-filter', 'event-search'):
+            self.assertIn('id="' + control + '"', html)
+        self.assertNotIn('FIELD NOTES', html)
+        self.assertNotIn('Every check leaves a trace', html)
+
+    def test_history_aggregates_multiple_checks_per_minute(self):
+        self.write_rows([row(), row(time='2026-12-06T11:00:40Z', uptime='130', result='loss', received='2', latency='80')])
+        samples, _, _ = r.load(self.root, NOW)
+        points = r.build_history(samples)['points']
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0][2:], [2, 2, 2, 6, 5, 60, 2])
+
+    def test_mixed_results_in_one_minute_do_not_invent_full_outage(self):
+        self.write_rows(self.paired() + [row(time='2026-12-06T11:00:40Z', uptime='130', result='timeout', received='0', latency='')])
+        summary = self.analyze()
+        self.assertEqual(summary['reachability'], 100)
+        self.assertEqual(summary['impaired_minutes'], 1)
+        self.assertEqual(summary['failed_minutes'], 0)
 
     def test_exact_24_hour_window_has_1440_minute_slots(self):
         self.write_rows(self.paired(time='2026-12-05T11:00:10Z', uptime='1') + self.paired(uptime='86401'))
@@ -187,7 +204,9 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn('private-address-DO-NOT-PUBLISH', text)
             self.assertNotIn('{{', text)
             self.assertNotIn('NaN', text)
-        self.assertIn('Telemetry is delayed', (output/'index.html').read_text())
+        self.assertIn('Telemetry was more than two hours behind', (output/'index.html').read_text())
+        payload = json.loads((output/'summary.json').read_text())
+        self.assertGreater((r.timestamp(payload['generated_at']) - r.timestamp(payload['latest_sample_at'])).total_seconds(), 7200)
 
 
 if __name__ == '__main__':

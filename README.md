@@ -27,6 +27,6 @@ The 4 December 2026 session set `User root` for `Host 192.168.10.1` in the Mac's
 
 - [Power outage monitoring](power-outage-monitoring.md): Boot history, checks, and limits.
 - [Network quality monitoring](network-quality-monitoring.md): Beryl collector, microSD storage, and CSV export.
-- [Connection journal report](report/README.md): Responsive reliability dashboard, analysis definitions, four-hourly GitHub Pages publishing, and proposed router improvements.
+- [Network dashboard](report/README.md): Interactive historical explorer, analysis definitions, four-hourly GitHub Pages publishing, and proposed router improvements.
 
 The private GitHub repository keeps source on `main` and Beryl data on [`telemetry`](https://github.com/danquah/ghana2026-network/tree/telemetry).
