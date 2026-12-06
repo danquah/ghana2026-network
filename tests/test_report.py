@@ -41,7 +41,7 @@ class ReportTest(unittest.TestCase):
         return [row(time, target=k, **kwargs) for k in ('8.8.8.8', 'bodil.flab.dk')]
 
     def analyze(self):
-        samples, boots, _ = r.load(self.root, NOW)
+        samples, boots, _, _ = r.load(self.root, NOW)
         end = samples[-1].time
         start = end.replace(second=0, microsecond=0) + timedelta(minutes=1) - timedelta(days=1)
         return r.build_window(samples, boots, start, end, 'Test')[0]
@@ -93,14 +93,14 @@ class ReportTest(unittest.TestCase):
     def test_unsynced_boot_is_deduplicated_and_sample_time_reconstructed(self):
         (self.root / 'boot-history.log').write_text(f'unsynced {BOOT}\n2026-12-06T10:00:00Z {BOOT}\n')
         self.write_rows([row(time='', uptime='3600')])
-        samples, boots, d = r.load(self.root, NOW)
+        samples, boots, d, _ = r.load(self.root, NOW)
         self.assertEqual(len(boots), 1)
         self.assertEqual(r.iso(samples[0].time), '2026-12-06T11:00:00Z')
         self.assertEqual(d['estimated_rows'], 1)
 
     def test_unsynced_rows_without_boot_time_are_not_dated(self):
         self.write_rows([row(time='')])
-        samples, _, d = r.load(self.root, NOW)
+        samples, _, d, _ = r.load(self.root, NOW)
         self.assertFalse(samples)
         self.assertEqual(d['unresolved_rows'], 1)
 
@@ -108,7 +108,7 @@ class ReportTest(unittest.TestCase):
         self.write_rows([row(), row(), row(uptime='101', latency='nan'),
                          row(time='2026-12-07T00:00:00Z', uptime='102'),
                          row(uptime='103', received='5')], partial='2026-12-06T11:01:')
-        samples, _, d = r.load(self.root, NOW)
+        samples, _, d, _ = r.load(self.root, NOW)
         self.assertEqual(len(samples), 1)
         self.assertEqual(d['invalid_rows'], 3)
         self.assertEqual(d['duplicates'], 1)
@@ -147,14 +147,14 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(payload['history']['points']), 4)
         self.assertEqual(payload['history']['columns'][0], 'minute')
         html = (self.root/'explorer/index.html').read_text()
-        for control in ('range-form', 'plot', 'overview', 'probe-toggles', 'event-filter', 'event-search'):
+        for control in ('range-form', 'power-timeline', 'plot', 'overview', 'probe-toggles', 'event-filter', 'event-search'):
             self.assertIn('id="' + control + '"', html)
         self.assertNotIn('FIELD NOTES', html)
         self.assertNotIn('Every check leaves a trace', html)
 
     def test_history_aggregates_multiple_checks_per_minute(self):
         self.write_rows([row(), row(time='2026-12-06T11:00:40Z', uptime='130', result='loss', received='2', latency='80')])
-        samples, _, _ = r.load(self.root, NOW)
+        samples, _, _, _ = r.load(self.root, NOW)
         points = r.build_history(samples)['points']
         self.assertEqual(len(points), 1)
         self.assertEqual(points[0][2:], [2, 2, 2, 6, 5, 60, 2])

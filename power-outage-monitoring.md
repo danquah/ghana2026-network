@@ -37,6 +37,10 @@ Export intervals with `start_utc` (inclusive), `end_utc` (exclusive), `state`, a
 
 Keep restart markers without a window as UTC point events. Show the latest heartbeat time so a stale upload does not look like a current outage.
 
+The [dashboard](report/README.md#controls) implements this design in **Power & router availability**. Both tracks follow the shared date range and chart zoom; click or keyboard-activate a segment or restart to inspect it. Dotted green distinguishes estimated heartbeat times. The latest heartbeat timestamp is always shown. `summary.json` schema version 3 exports the intervals and point markers in `power_timeline`, without boot IDs. Adjacent minute intervals with the same state and evidence are compressed; this does not change their one-minute evidence semantics. The timeline ends at the latest timestampable observation or known boot, not at the current clock time, so upload lag is not manufactured into a current outage.
+
+There is no mains monitor data source configured. The separate mains track therefore stays gray; support for actual mains events requires a documented monitor format and importer, not interpretation of router restarts.
+
 For a true red/green mains timeline, use a battery-backed monitor or UPS that records both mains loss and restoration during a cut. Build the mains intervals from those events and use gray where the monitor has no coverage. A router restart alone never makes an interval red.
 
 ## Check the logger

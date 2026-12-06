@@ -82,6 +82,13 @@ class Sample:
         return 'good' if self.result == 'ok' else 'warn'
 
 
+@dataclass
+class Heartbeat:
+    time: datetime | None
+    boot_id: str
+    estimated: bool = False
+
+
 def load(data, now):
     boots = {}
     boot_path = data / 'boot-history.log'
@@ -99,7 +106,7 @@ def load(data, now):
             if time or boot_id not in boots:
                 boots[boot_id] = time
 
-    samples, seen = [], set()
+    samples, seen, heartbeats = [], set(), {}
     diagnostics = {'invalid_rows': 0, 'unresolved_rows': 0, 'estimated_rows': 0, 'duplicates': 0}
     for path in sorted((data / 'network-quality').glob('*.csv')):
         text = complete_lines(path)
@@ -112,11 +119,27 @@ def load(data, now):
                 if None in row or any(v is None for v in row.values()):
                     raise ValueError('incomplete row')
                 key = (row['probe'], row['target'])
-                if key not in KEYS or row['result'] not in VALID_RESULTS:
-                    raise ValueError('unknown probe/result')
                 uptime = number(row['uptime_s'])
                 if uptime is None or not row['boot_id']:
                     raise ValueError('missing monotonic timestamp')
+                time = timestamp(row['utc'])
+                estimated = False
+                if row['utc'] and time is None:
+                    raise ValueError('invalid UTC timestamp')
+                if time is None and boots.get(row['boot_id']):
+                    time = boots[row['boot_id']] + timedelta(seconds=uptime)
+                    estimated = True
+                if time and time > now + timedelta(minutes=5):
+                    raise ValueError('future row')
+                identity = (row['boot_id'], key, uptime)
+                heartbeat = Heartbeat(time, row['boot_id'], estimated)
+                previous = heartbeats.get(identity)
+                if previous is None or (time is not None and (previous.time is None or (previous.estimated and not estimated))):
+                    heartbeats[identity] = heartbeat
+                # A durable row is heartbeat evidence even if its probe failed,
+                # was skipped, or its measurement fields cannot be imported.
+                if key not in KEYS or row['result'] not in VALID_RESULTS:
+                    raise ValueError('unknown probe/result')
                 sent, received = number(row['sent']), number(row['received'])
                 if key[0] == 'icmp' and row['result'] != 'probe_error':
                     if sent is None or received is None or sent < 1 or received > sent or not sent.is_integer() or not received.is_integer():
@@ -124,21 +147,9 @@ def load(data, now):
                     if (row['result'] == 'ok' and received != sent) or (row['result'] == 'timeout' and received != 0) or (row['result'] == 'loss' and not 0 < received < sent):
                         raise ValueError('inconsistent packet result')
                 latency = number(row['rtt_avg_ms'] if key[0] == 'icmp' else row['duration_ms'])
-                time = timestamp(row['utc'])
-                estimated = False
-                if row['utc'] and time is None:
-                    raise ValueError('invalid UTC timestamp')
                 if time is None:
-                    boot_time = boots.get(row['boot_id'])
-                    if boot_time:
-                        time = boot_time + timedelta(seconds=uptime)
-                        estimated = True
-                    else:
-                        diagnostics['unresolved_rows'] += 1
-                        continue
-                if time > now + timedelta(minutes=5):
-                    raise ValueError('future row')
-                identity = (row['boot_id'], key, uptime)
+                    diagnostics['unresolved_rows'] += 1
+                    continue
                 if identity in seen:
                     diagnostics['duplicates'] += 1
                     continue
@@ -148,7 +159,7 @@ def load(data, now):
             except (ValueError, TypeError, OverflowError):
                 diagnostics['invalid_rows'] += 1
     samples.sort(key=lambda s: s.time)
-    return samples, boots, diagnostics
+    return samples, boots, diagnostics, list(heartbeats.values())
 
 
 def percentile(values, p):
@@ -237,9 +248,8 @@ def build_window(samples, boots, start, end, label):
     public = [s for s in rows if s.key in KEYS[1:3] and s.usable]
     sent = sum(s.sent or 0 for s in public)
     lost = sum((s.sent or 0) - (s.received or 0) for s in public)
-    dated = sorted(t for t in boots.values() if t)
-    # The first recorded boot is a baseline, not an observed transition/restart.
-    restarts = sum(start <= t <= end for t in dated[1:])
+    # The first recorded boot is the baseline even when its time is unknown.
+    restarts = sum(start <= t <= end for t in list(boots.values())[1:] if t)
     return dict(label=label, start=iso(start), first=iso(first) if rows else None, end=iso(end),
                 rows=len(rows), eligible_minutes=eligible, paired_minutes=paired,
                 reachable_minutes=reachable, reachability=percent(reachable, paired),
@@ -269,11 +279,81 @@ def build_history(samples):
                         for p, _, name, detail, cadence in TARGETS])
 
 
+def build_power_timeline(heartbeats, boots):
+    """Export evidence intervals, never inferred mains states or boot IDs."""
+    minute_rows, boot_rows = {}, {}
+    for heartbeat in heartbeats:
+        if heartbeat.time is None:
+            continue
+        m = minute(heartbeat.time)
+        for mapping, key in ((minute_rows, m), (boot_rows, (heartbeat.boot_id, m))):
+            previous = mapping.get(key)
+            if previous is None or (not heartbeat.estimated, heartbeat.time) > (not previous.estimated, previous.time):
+                mapping[key] = heartbeat
+    observations = [h.time for h in heartbeats if h.time is not None] + [t for t in boots.values() if t]
+    result = dict(start_utc=None, end_utc=None, latest_observation_at=iso(max(observations)) if observations else None,
+                  latest_heartbeat_at=None, latest_heartbeat_estimated=False,
+                  unplaced_heartbeat_count=sum(h.time is None for h in heartbeats),
+                  router_intervals=[], restart_windows=[], restart_markers=[],
+                  mains_monitor_available=False, mains_intervals=[])
+    if minute_rows:
+        latest = minute_rows[max(minute_rows)]
+        result.update(latest_heartbeat_at=iso(latest.time), latest_heartbeat_estimated=latest.estimated)
+
+    def append_interval(start_minute, end_minute, state, evidence):
+        if start_minute >= end_minute:
+            return
+        start = iso(datetime.fromtimestamp(start_minute * 60, UTC))
+        end = iso(datetime.fromtimestamp(end_minute * 60, UTC))
+        intervals = result['router_intervals']
+        if intervals and intervals[-1]['end_utc'] == start and intervals[-1]['state'] == state and intervals[-1]['evidence'] == evidence:
+            intervals[-1]['end_utc'] = end
+        else:
+            intervals.append(dict(start_utc=start, end_utc=end, state=state, evidence=evidence))
+
+    if observations:
+        start, end = minute(min(observations)), minute(max(observations)) + 1
+        result.update(start_utc=iso(datetime.fromtimestamp(start * 60, UTC)), end_utc=iso(datetime.fromtimestamp(end * 60, UTC)))
+        cursor = start
+        for m, heartbeat in sorted(minute_rows.items()):
+            append_interval(cursor, m, 'unknown', 'no_sample')
+            append_interval(m, m + 1, 'router_seen', 'estimated_probe_time' if heartbeat.estimated else 'probe_row')
+            cursor = m + 1
+        append_interval(cursor, end, 'unknown', 'no_sample')
+        result['mains_intervals'] = [dict(start_utc=result['start_utc'], end_utc=result['end_utc'], state='unknown', evidence='no_sample')]
+
+    # Boot-log insertion order preserves an intervening undated boot. Never
+    # bridge over it by pairing two adjacent *dated* boots instead.
+    recorded = list(boots.items())
+    per_boot = {}
+    for (boot_id, _), heartbeat in boot_rows.items():
+        per_boot.setdefault(boot_id, []).append(heartbeat)
+    for i, (_, boot_time) in enumerate(recorded):
+        if i == 0 or boot_time is None:
+            continue
+        result['restart_markers'].append(dict(utc=iso(boot_time), evidence='boot_history'))
+        previous_id, previous_time = recorded[i - 1]
+        if previous_time and previous_time >= boot_time:
+            continue
+        candidates = [h for h in per_boot.get(previous_id, [])
+                      if h.time < boot_time and (previous_time is None or h.time >= previous_time)]
+        if candidates:
+            last = max(candidates, key=lambda h: h.time)
+            result['restart_windows'].append(dict(start_utc=iso(last.time), end_utc=iso(boot_time),
+                state='restart_window', evidence='boot_history',
+                heartbeat_evidence='estimated_probe_time' if last.estimated else 'probe_row'))
+    result['restart_markers'].sort(key=lambda marker: marker['utc'])
+    result['restart_windows'].sort(key=lambda window: window['start_utc'])
+    return result
+
+
 def generate(data, output, now):
-    samples, boots, diagnostics = load(data, now)
+    samples, boots, diagnostics, heartbeats = load(data, now)
+    power_timeline = build_power_timeline(heartbeats, boots)
     latest = samples[-1].time if samples else None
-    end = latest or now
-    earliest = min([s.time for s in samples[:1]] + [t for t in boots.values() if t] + [end])
+    end = timestamp(power_timeline['latest_observation_at']) or latest or now
+    earliest = min([s.time for s in samples[:1]] + [t for t in boots.values() if t] + [end]
+                   + ([timestamp(power_timeline['start_utc'])] if power_timeline['start_utc'] else []))
     windows = {}
     boundary = end.replace(second=0, microsecond=0) + timedelta(minutes=1)
     for key, start, label in [('day', boundary - timedelta(hours=24), 'Last 24 hours'),
@@ -284,11 +364,13 @@ def generate(data, output, now):
     notes = json.loads(notes_path.read_text()) if notes_path.exists() else []
     if not isinstance(notes, list) or any(not isinstance(n, dict) or not timestamp(n.get('time')) or not isinstance(n.get('text'), str) for n in notes):
         raise ValueError('analysis.json must contain dated text notes')
-    payload = dict(schema_version=2, generated_at=iso(now), latest_sample_at=iso(latest),
+    payload = dict(schema_version=3, generated_at=iso(now), latest_sample_at=iso(latest),
                    collection_started_at=iso(samples[0].time) if samples else None,
                    diagnostics=diagnostics, windows=windows, history=build_history(samples),
-                   analysis_notes=notes,
+                   power_timeline=power_timeline, analysis_notes=notes,
                    boots=dict(known_times=[iso(t) for t in sorted(t for t in boots.values() if t)],
+                              baseline_at=iso(next(iter(boots.values()), None)),
+                              restart_times=[marker['utc'] for marker in power_timeline['restart_markers']],
                               unknown_time_count=sum(t is None for t in boots.values())),
                    limitations=['Boots do not establish power loss or outage duration.',
                                 'Missing probes are unknown, not failures.',

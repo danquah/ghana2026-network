@@ -12,7 +12,8 @@
     dns: ['DNS failure', 'Configured-resolver check failed.', 'service'],
     https: ['HTTPS failure', 'Website check failed; not evidence of a whole-internet outage.', 'service'],
     boot: ['Router boot', 'Cause unknown. A boot does not establish a power outage.', 'boot'],
-    baseline: ['First recorded boot', 'Baseline record, not counted as an observed restart.', 'boot']
+    baseline: ['First recorded boot', 'Baseline record, not counted as an observed restart.', 'boot'],
+    restart_window: ['Restart window', 'Last heartbeat of the preceding boot → next known boot. Not measured downtime.', 'boot']
   };
   const pct = (n, d) => d ? 100 * n / d : null;
   const sum = (rows, col) => rows.reduce((a, p) => a + p[col], 0);
@@ -69,10 +70,18 @@
         else { last = {kind, start: m, end: m, count: 1}; events.push(last); }
       });
     });
-    const bootTimes = data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000));
     let restarts = 0;
-    bootTimes.forEach((m, i) => {
-      if (m >= start && m <= end) { if (i) restarts++; events.push({kind: i ? 'boot' : 'baseline', start: m, end: m, count: null}); }
+    const restartTimes = data.boots.restart_times ?? data.boots.known_times.slice(1);
+    const baseline = data.boots.baseline_at === undefined ? data.boots.known_times[0] : data.boots.baseline_at;
+    const bootEvents = restartTimes.map(time => ({time, kind: 'boot'}));
+    if (baseline) bootEvents.push({time: baseline, kind: 'baseline'});
+    bootEvents.forEach(({time, kind}) => {
+      const m = Math.floor(Date.parse(time) / 60000);
+      if (m >= start && m <= end) { if (kind === 'boot') restarts++; events.push({kind, start: m, end: m, count: null}); }
+    });
+    (data.power_timeline?.restart_windows ?? []).forEach(w => {
+      const a = Date.parse(w.start_utc) / 60000, b = Date.parse(w.end_utc) / 60000;
+      if (a < end + 1 && b > start) events.push({kind: 'restart_window', start: Math.floor(a), end: Math.floor(b), count: null});
     });
     events.sort((a, b) => b.start - a.start || a.kind.localeCompare(b.kind));
     const publicStats = probes.slice(1, 3), sent = publicStats.reduce((n, p) => n + p.sent, 0), lost = publicStats.reduce((n, p) => n + p.lost, 0);
@@ -94,7 +103,18 @@
     bins.forEach(b => b.value = metric === 'latency' ? quantile(b.values, .5) : metric === 'loss' ? pct(b.sent - b.received, b.sent) : pct(b.ok, b.usable));
     return bins;
   }
-  const model = {indexData, summarize, buckets, interval, quantile, slice};
+  function powerInRange(data, start, end) {
+    const timeline = data.power_timeline;
+    const clip = intervals => (intervals ?? []).map(i => ({...i, start: Math.max(start, Date.parse(i.start_utc) / 60000), end: Math.min(end + 1, Date.parse(i.end_utc) / 60000)})).filter(i => i.start < i.end);
+    const router = clip(timeline?.router_intervals);
+    const seen = router.filter(i => i.state === 'router_seen').reduce((n, i) => n + i.end - i.start, 0);
+    const estimated = router.filter(i => i.evidence === 'estimated_probe_time').reduce((n, i) => n + i.end - i.start, 0);
+    return {router, mains: clip(timeline?.mains_intervals), windows: clip(timeline?.restart_windows),
+      markers: (timeline?.restart_markers ?? []).filter(i => { const m = Date.parse(i.utc) / 60000; return m >= start && m < end + 1; }),
+      seen, estimated, unknown: end - start + 1 - seen,
+      mainsAvailable: timeline?.mains_monitor_available === true};
+  }
+  const model = {indexData, summarize, buckets, interval, quantile, slice, powerInRange};
   if (typeof module !== 'undefined' && module.exports) module.exports = model;
   if (typeof document === 'undefined') return;
 
@@ -102,9 +122,9 @@
   const $ = id => document.getElementById(id);
   const indexed = indexData(data), meta = data.history.probes;
   const colors = ['var(--chart-3)', 'var(--chart-1)', 'var(--chart-2)', 'var(--chart-4)', 'var(--chart-5)'];
-  const latest = Math.floor(Date.parse(data.latest_sample_at || data.generated_at) / 60000);
+  const latest = Math.floor(Date.parse(data.power_timeline?.latest_observation_at || data.latest_sample_at || data.boots.known_times.at(-1) || data.generated_at) / 60000);
   const firstNetwork = data.collection_started_at ? Math.floor(Date.parse(data.collection_started_at) / 60000) : latest;
-  const allStart = Math.min(firstNetwork, ...data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000)));
+  const allStart = Math.min(firstNetwork, ...data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000)), data.power_timeline?.start_utc ? Math.floor(Date.parse(data.power_timeline.start_utc) / 60000) : firstNetwork);
   const state = {start: Math.max(firstNetwork, latest - 1439), end: latest, metric: 'latency', selected: new Set([1, 2]), resolution: 0, past: [], filter: 'all', search: '', limit: 30, sort: 'id', descending: false};
   let current, series = [], step = 1, cursor = -1, pinned = false;
   const plot = {w: 920, h: 280, left: 48, right: 12, top: 16, bottom: 32};
@@ -147,8 +167,70 @@
     $('coverage-value').textContent = value(n.coverage, 1, '%'); $('coverage-value').className = n.coverage !== null && n.coverage < 95 ? 'warning' : '';
     $('coverage-detail').textContent = `${n.paired.toLocaleString()} / ${n.expected.toLocaleString()} eligible minutes`;
     $('restart-value').textContent = n.restarts; $('restart-value').className = n.restarts ? 'warning' : '';
-    renderChart(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
+    renderPower(); renderChart(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
     try { history.replaceState(null, '', '#' + new URLSearchParams({from: state.start, to: state.end, metric: state.metric, probes: [...state.selected].join(',')})); } catch (_) { /* srcdoc/file previews can disallow history changes */ }
+  }
+  function renderPower() {
+    const root = $('power-timeline'), p = powerInRange(data, state.start, state.end);
+    root.replaceChildren();
+    const viewWidth = Math.max(360, Math.round(root.getBoundingClientRect().width || 920));
+    root.setAttribute('viewBox', `0 0 ${viewWidth} 136`);
+    const left = 120, right = 12, w = viewWidth - left - right;
+    const px = m => left + (m - state.start) / span() * w;
+    const instant = utc => utc.replace('T', ' ').replace('Z', ' UTC');
+    const defs = svgAdd(root, 'defs', {});
+    const estimate = svgAdd(defs, 'pattern', {id: 'heartbeat-estimate', width: 7, height: 7, patternUnits: 'userSpaceOnUse'});
+    svgAdd(estimate, 'rect', {width: 7, height: 7, fill: 'var(--success)'});
+    svgAdd(estimate, 'circle', {cx: 2, cy: 2, r: 1.2, fill: 'var(--card)'});
+    const hatch = svgAdd(defs, 'pattern', {id: 'restart-hatch', width: 7, height: 7, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(40)'});
+    svgAdd(hatch, 'rect', {width: 7, height: 7, fill: 'var(--warning)', 'fill-opacity': '.15'});
+    svgAdd(hatch, 'line', {x1: 0, x2: 0, y1: 0, y2: 7, stroke: 'var(--warning)', 'stroke-width': 2});
+    function segment(i, top, fill, title, extraClass = '') {
+      const a = i.start, b = i.end;
+      const focusStart = extraClass === 'restart-window' ? Math.floor(Date.parse(i.start_utc) / 60000) - 1 : Math.floor(a);
+      const focusEnd = extraClass === 'restart-window' ? Math.floor(Date.parse(i.end_utc) / 60000) + 1 : Math.max(Math.floor(a), Math.ceil(b) - 1);
+      const group = svgAdd(root, 'g', {tabindex: 0, role: 'button', class: 'power-segment ' + extraClass,
+        'data-start': focusStart, 'data-end': focusEnd, 'aria-label': title});
+      group.append(node('title', {}, title));
+      svgAdd(group, 'rect', {x: px(a), y: top, width: Math.max(.6, px(b) - px(a)), height: 20, fill});
+    }
+    svgAdd(root, 'text', {x: 8, y: 44, class: 'power-label'}, 'Router heartbeat');
+    svgAdd(root, 'text', {x: 8, y: 90, class: 'power-label'}, 'Mains power');
+    [30, 76].forEach(y => svgAdd(root, 'rect', {x: left, y, width: w, height: 20, rx: 2, fill: 'var(--secondary)'}));
+    p.router.forEach(i => {
+      const seen = i.state === 'router_seen', estimated = i.evidence === 'estimated_probe_time';
+      const title = `${instant(i.start_utc)} → ${instant(i.end_utc)} (end exclusive) · ${seen ? (estimated ? 'Estimated heartbeat times' : 'Logged heartbeat times') + '; at least one saved row per minute, not continuous uptime' : 'No heartbeat recorded; router state unknown'} · ${i.evidence}`;
+      segment(i, 30, seen ? (estimated ? 'url(#heartbeat-estimate)' : 'var(--success)') : 'var(--secondary)', title, seen ? 'heartbeat-seen' : 'heartbeat-unknown');
+    });
+    p.mains.forEach(i => {
+      const fill = i.evidence === 'mains_monitor' && p.mainsAvailable ? (i.state === 'mains_on' ? 'var(--success)' : i.state === 'mains_off' ? 'var(--destructive)' : 'var(--secondary)') : 'var(--secondary)';
+      segment(i, 76, fill, `${instant(i.start_utc)} → ${instant(i.end_utc)} (end exclusive) · ${p.mainsAvailable ? i.state : 'Mains not measured — no independent monitor'} · ${i.evidence}`, 'mains-state');
+    });
+    if (!p.mainsAvailable) svgAdd(root, 'text', {x: left + 9, y: 90, class: 'mains-unmeasured', 'pointer-events': 'none'}, 'Not measured — no mains monitor');
+    p.windows.forEach(i => {
+      const title = `Restart window: ${instant(i.start_utc)} → ${instant(i.end_utc)} · previous boot’s ${i.heartbeat_evidence === 'estimated_probe_time' ? 'estimated' : 'logged'} last heartbeat → known boot · not measured downtime`;
+      segment(i, 30, 'url(#restart-hatch)', title, 'restart-window');
+    });
+    p.markers.forEach(marker => {
+      const m = Date.parse(marker.utc) / 60000;
+      const bounded = data.power_timeline.restart_windows.some(i => i.end_utc === marker.utc);
+      const title = `Router restart recorded ${instant(marker.utc)} · ${bounded ? 'restart window available' : 'no bounded restart window'} · cause unknown`;
+      const g = svgAdd(root, 'g', {tabindex: 0, role: 'button', class: 'power-restart', 'aria-label': title, 'data-start': Math.floor(m) - 15, 'data-end': Math.floor(m) + 15});
+      g.append(node('title', {}, title));
+      svgAdd(g, 'line', {class: 'boot-line', x1: px(m), x2: px(m), y1: 16, y2: 53});
+      svgAdd(g, 'path', {d: `M${px(m)-4},13 L${px(m)+4},13 L${px(m)},19 Z`, fill: 'var(--warning)'});
+      svgAdd(g, 'rect', {x: px(m) - 5, y: 10, width: 10, height: 44, fill: 'transparent'});
+    });
+    const ticks = viewWidth < 600 ? 2 : 4;
+    for (let i = 0; i <= ticks; i++) {
+      const m = state.start + Math.round((span() - 1) * i / ticks);
+      svgAdd(root, 'text', {x: left + w * i / ticks, y: 121, 'text-anchor': i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}, span() > 1440 ? dateLabel(m) : timeLabel(m));
+    }
+    $('power-summary').textContent = `${value(p.seen, 0)} heartbeat minutes · ${value(p.unknown, 0)} unknown`;
+    const latestHeartbeat = data.power_timeline?.latest_heartbeat_at;
+    $('heartbeat-latest').textContent = latestHeartbeat ? `Latest heartbeat: ${instant(latestHeartbeat)}${data.power_timeline.latest_heartbeat_estimated ? ' (estimated)' : ''}` : 'Latest heartbeat: unknown';
+    const unplaced = data.power_timeline?.unplaced_heartbeat_count || 0;
+    $('power-quality').textContent = `${p.estimated ? value(p.estimated, 0) + ' estimated minute(s) · ' : ''}${unplaced ? unplaced + ' undated row(s) · ' : ''}Click a segment or restart to inspect`;
   }
   function renderChart() {
     $('plot').replaceChildren(); $('tooltip').hidden = true; cursor = -1;
@@ -176,7 +258,7 @@
       svgAdd($('plot'), 'rect', {x: plot.left, y: plot.top, width: Math.min(width, Math.max(0, x(firstNetwork) - plot.left)), height, fill: 'var(--secondary)', opacity: '.45'});
       svgAdd($('plot'), 'text', {x: plot.left + 8, y: plot.top + 13}, 'Before network collection');
     }
-    data.boots.known_times.forEach(time => {
+    (data.boots.restart_times ?? data.boots.known_times.slice(1)).forEach(time => {
       const m = Math.floor(Date.parse(time) / 60000);
       if (m >= state.start && m <= state.end) {
         const line = svgAdd($('plot'), 'line', {class: 'boot-line', x1: x(m), x2: x(m), y1: plot.top, y2: plot.top + height});
@@ -252,6 +334,8 @@
     if (n.impaired) notes.push(['Packet loss', `<strong>${n.impaired} degraded minutes.</strong> Google: ${value(n.probes[1].loss, 2, '%')} loss; Bodil: ${value(n.probes[2].loss, 2, '%')}. ICMP alone cannot identify the cause.`]);
     const serviceFailures = n.probes[3].failures + n.probes[4].failures;
     if (serviceFailures) notes.push(['Services', `<strong>${n.probes[3].failures} DNS and ${n.probes[4].failures} HTTPS failures.</strong> The website shares Bodil’s host, so those checks are not independent.`]);
+    const power = powerInRange(data, state.start, state.end);
+    if (power.unknown > 0) notes.push(['Router history', `<strong>${value(power.seen, 0)} minute slots with a heartbeat; ${value(power.unknown, 0)} unknown.</strong> Missing heartbeats and restart windows are not measured downtime.`]);
     if (n.restarts) notes.push(['Restarts', `<strong>${n.restarts} recorded restart${n.restarts === 1 ? '' : 's'}.</strong> Power cuts, manual reboots, and crashes cannot be distinguished.`]);
     if (!data.collection_started_at) notes.push(['Data', 'No timestamped network history is available.']);
     $('observations').innerHTML = notes.map(([label, text]) => `<li><span class="tag">${label}</span>${text}</li>`).join('');
@@ -346,6 +430,14 @@
     range(Number(row.dataset.eventStart) - 15, Number(row.dataset.eventEnd) + 15);
     $('plot').scrollIntoView({block: 'center', behavior: 'smooth'}); $('plot').focus({preventScroll: true});
   }
+  $('power-timeline').addEventListener('focusin', e => {
+    const segment = e.target.closest('[aria-label][data-start]');
+    if (segment) $('power-quality').textContent = segment.getAttribute('aria-label');
+  });
+  $('power-timeline').addEventListener('keydown', e => {
+    const segment = e.target.closest('[data-start]');
+    if (segment && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); range(Number(segment.dataset.start), Number(segment.dataset.end)); }
+  });
   $('event-body').addEventListener('keydown', e => { const row = e.target.closest('[data-event-start]'); if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); focusEvent(row); } });
   $('event-filter').addEventListener('change', () => { state.filter = $('event-filter').value; state.limit = 30; renderEvents(); });
   $('event-search').addEventListener('input', () => { state.search = $('event-search').value; state.limit = 30; renderEvents(); });
@@ -358,6 +450,8 @@
   });
   $('overview').addEventListener('keydown', e => { if (e.key === 'Enter') range(allStart, latest, true, 'all'); });
   bindBrush($('plot')); bindBrush($('overview'), true);
+  let resizeTimer;
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderPower, 100); });
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.has('from') && hash.has('to')) {
     const start = Number(hash.get('from')), end = Number(hash.get('to'));
@@ -366,9 +460,9 @@
     if (hash.has('probes')) state.selected = new Set(hash.get('probes').split(',').filter(s => /^[0-4]$/.test(s)).map(Number));
   }
   $('metric').value = state.metric;
-  $('freshness').textContent = `Data through ${data.latest_sample_at ? dateLabel(latest, true) : 'unavailable'} UTC · Built ${dateLabel(Math.floor(Date.parse(data.generated_at) / 60000), true)} UTC`;
+  $('freshness').textContent = `Data through ${data.latest_sample_at ? dateLabel(Math.floor(Date.parse(data.latest_sample_at) / 60000), true) : 'unavailable'} UTC · Built ${dateLabel(Math.floor(Date.parse(data.generated_at) / 60000), true)} UTC`;
   const d = data.diagnostics;
-  $('definitions').innerHTML = `<p>Reachability: at least one public target replied in a paired UTC minute. Missing measurements are unknown. Packet loss is weighted by packets sent. The chart and probe table use minute-level medians. DNS/HTTPS failures with recorded durations are included in duration statistics.</p><p>Probe history blocks show the worst observed result, not its duration. Stripes indicate incomplete ping coverage. Events count affected sampling minutes, not outage duration. Bodil and the website share a host. Boot records cannot establish mains-power loss.</p><p>Collection started: ${data.collection_started_at ? dateLabel(firstNetwork, true) + ' UTC' : 'unknown'}. ${d.invalid_rows} invalid rows excluded; ${d.unresolved_rows} rows with unknown UTC excluded; ${d.estimated_rows} sample times reconstructed from boot time plus uptime; ${d.duplicates} duplicate rows ignored; ${data.boots.unknown_time_count} boots have unknown time.</p><p>Built every four hours using GitHub Actions (best-effort). Published history contains derived per-minute measurements, aggregate statistics, and boot dates; no raw CSV rows, boot identifiers, client details, or credentials.</p>`;
+  $('definitions').innerHTML = `<p>Reachability: at least one public target replied in a paired UTC minute. Missing measurements are unknown. Packet loss is weighted by packets sent. The chart and probe table use minute-level medians. DNS/HTTPS failures with recorded durations are included in duration statistics.</p><p>Probe history blocks show the worst observed result, not its duration. Stripes indicate incomplete ping coverage. Events count affected sampling minutes, not outage duration. Bodil and the website share a host. Boot records cannot establish mains-power loss. The router track uses every complete timestampable probe row, even failed/skipped probes. Green marks heartbeat minutes, not continuous uptime; dots mark estimated times. Gray is unknown. Hatched restart windows are overlays, not downtime or a mains state. There is no independent mains monitor.</p><p>Collection started: ${data.collection_started_at ? dateLabel(firstNetwork, true) + ' UTC' : 'unknown'}. ${d.invalid_rows} invalid rows excluded; ${d.unresolved_rows} rows with unknown UTC excluded; ${d.estimated_rows} sample times reconstructed from boot time plus uptime; ${d.duplicates} duplicate rows ignored; ${data.boots.unknown_time_count} boots have unknown time.</p><p>Built every four hours using GitHub Actions (best-effort). Published history contains derived per-minute measurements, aggregate statistics, and boot dates; no raw CSV rows, boot identifiers, client details, or credentials.</p>`;
   function freshness() {
     const messages = [];
     if (!data.latest_sample_at) messages.push('No timestamped network data is available.');

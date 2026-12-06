@@ -69,6 +69,45 @@ test('mixed results from the same probe-minute retain reachability and worst-sta
   const s = summarize([[base, 1, 2, 2, 1, 6, 3, 40, 3], point(base, 2)]);
   assert.equal(s.reachability, 100); assert.equal(s.impaired, 1); assert.equal(s.failed, 0);
 });
+test('power intervals clip to inclusive selected minutes with exclusive interval ends', () => {
+  const d = data([]);
+  d.power_timeline = {router_intervals: [{start_utc: stamp(base), end_utc: stamp(base + 3), state: 'router_seen', evidence: 'estimated_probe_time'}],
+    restart_windows: [{start_utc: stamp(base + 1.5), end_utc: stamp(base + 2), state: 'restart_window', evidence: 'boot_history'}],
+    restart_markers: [{utc: stamp(base + 2)}]};
+  const p = m.powerInRange(d, base + 1, base + 1);
+  assert.equal(p.seen, 1); assert.equal(p.estimated, 1); assert.equal(p.unknown, 0);
+  assert.equal(p.router[0].start, base + 1); assert.equal(p.router[0].end, base + 2);
+  assert.equal(p.windows[0].end - p.windows[0].start, .5);
+  assert.equal(p.markers.length, 0);
+});
+test('missing power timeline is unknown, not an inferred mains outage', () => {
+  const p = m.powerInRange(data([]), base, base + 2);
+  assert.equal(p.seen, 0); assert.equal(p.unknown, 3); assert.equal(p.mainsAvailable, false);
+});
+test('restart-window events are included on overlap and never have a downtime count', () => {
+  const d = data([]);
+  d.power_timeline = {restart_windows: [{start_utc: stamp(base), end_utc: stamp(base + 3), state: 'restart_window', evidence: 'boot_history'}]};
+  const s = m.summarize(d, m.indexData(d), base + 1, base + 1);
+  const events = s.events.filter(e => e.kind === 'restart_window');
+  assert.equal(events.length, 1); assert.equal(events[0].count, null);
+});
+test('first dated boot after an undated baseline is a restart', () => {
+  const d = data([], [base]); d.boots.baseline_at = null; d.boots.restart_times = [stamp(base)];
+  const s = m.summarize(d, m.indexData(d), base, base);
+  assert.equal(s.restarts, 1); assert.equal(s.events.filter(e => e.kind === 'baseline').length, 0);
+});
+test('distinct boots in the same minute or same timestamp are counted correctly', () => {
+  const d = data([], [base, base]); d.boots.baseline_at = stamp(base); d.boots.restart_times = [stamp(base)];
+  const s = m.summarize(d, m.indexData(d), base, base);
+  assert.equal(s.restarts, 1); assert.equal(s.events.filter(e => e.kind === 'baseline').length, 1);
+});
+test('router heartbeat stays present while both public paths fail', () => {
+  const d = data([point(base, 1, {received: 0, state: 3, latency: null}), point(base, 2, {received: 0, state: 3, latency: null})]);
+  d.power_timeline = {router_intervals: [{start_utc: stamp(base), end_utc: stamp(base + 1), state: 'router_seen', evidence: 'probe_row'}],
+    mains_intervals: [{start_utc: stamp(base), end_utc: stamp(base + 1), state: 'unknown', evidence: 'no_sample'}]};
+  assert.equal(m.summarize(d, m.indexData(d), base, base).failed, 1);
+  const p = m.powerInRange(d, base, base); assert.equal(p.seen, 1); assert.equal(p.mains[0].state, 'unknown');
+});
 test('aggregation limits huge SVGs and honors explicit fine resolution when safe', () => {
   assert.equal(m.interval(100, 1), 1); assert.equal(m.interval(100000, 1) >= 34, true);
 });
