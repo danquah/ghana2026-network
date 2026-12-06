@@ -1,0 +1,148 @@
+#!/bin/sh
+set -u
+export LC_ALL=C
+
+mount_dir=/mnt/mmcblk0p1
+log_dir=network-quality
+clock_marker=/var/state/dnsmasqsec
+header=utc,boot_id,uptime_s,probe,target,address,result,sent,received,rtt_avg_ms,duration_ms,http_status
+storage_failed=0
+
+write_row() (
+    cd "$mount_dir" 2>/dev/null || exit 1
+    awk -v dir="$mount_dir" '
+        $1 == "/dev/mmcblk0p1" && $2 == dir && $4 ~ /^rw(,|$)/ { found = 1; exit }
+        END { exit !found }
+    ' /proc/mounts || exit 1
+    mkdir -p "$log_dir" && cd "$log_dir" || exit 1
+
+    file=$1
+    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
+        awk 'NR > 1 { print last } { last = $0 }' "$file" > "$file.repair" &&
+            sync && mv -f "$file.repair" "$file" && sync || exit 1
+    fi
+
+    new_file=0
+    [ -s "$file" ] || new_file=1
+    {
+        [ "$new_file" = 0 ] || printf '%s\n' "$header"
+        printf '%s\n' "$2"
+    } | dd of="$file" oflag=append conv=notrunc,fsync 2>/dev/null || exit 1
+    [ "$new_file" = 0 ] || sync
+)
+
+save_sample() {
+    local up stamp= file="unsynced-$boot_id.csv"
+    read -r up _ < /proc/uptime || return 1
+    if [ -f "$clock_marker" ]; then
+        stamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ') || return 1
+        file=${stamp%%T*}.csv
+    fi
+
+    if (IFS=,; write_row "$file" "$stamp,$boot_id,$up,$*"); then
+        [ "$storage_failed" = 0 ] || logger -t network-quality 'microSD logging resumed'
+        storage_failed=0
+        return 0
+    fi
+
+    if [ "$storage_failed" = 0 ]; then
+        logger -t network-quality 'cannot save sample to microSD'
+        storage_failed=1
+    fi
+    return 1
+}
+
+probe_ping() {
+    local stats sent received avg result
+    stats=$(ping -4 -q -c 3 -W 2 -w 5 "$2" 2>/dev/null 9>&- | awk '
+        / packets transmitted, / { sent = $1; received = $4 }
+        /^round-trip / { split($4, times, "/"); avg = times[2] }
+        END { print sent, received, avg }
+    ')
+    read -r sent received avg <<EOF
+$stats
+EOF
+    case "$sent:$received" in
+        :) result=probe_error ;;
+        *:0) result=timeout ;;
+        "$sent:$sent") result=ok ;;
+        *) result=loss ;;
+    esac
+    save_sample icmp "$1" "$2" "$result" "$sent" "$received" "$avg" '' ''
+}
+
+probe_dns() {
+    local start end output addr ms result rc=0
+    read -r start _ < /proc/uptime || return 1
+    output=$(timeout -k 1 5 nslookup -type=a danquah.dk 2>/dev/null 9>&-) || rc=$?
+    read -r end _ < /proc/uptime || return 1
+    addr=$(printf '%s\n' "$output" | awk '
+        /^Name:/ { answer = 1 }
+        answer && /^Address:/ && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }
+    ')
+    ms=$(awk -v start="$start" -v end="$end" 'BEGIN { printf "%.0f", (end - start) * 1000 }')
+    case "$rc:$addr" in
+        0:?*) result=ok ;;
+        124:*|137:*|143:*) result=timeout ;;
+        *) result=dns_error ;;
+    esac
+    save_sample dns danquah.dk "$addr" "$result" '' '' '' "$ms" ''
+}
+
+probe_https() {
+    local stats code seconds addr ms result rc=0
+    if [ ! -f "$clock_marker" ]; then
+        save_sample https danquah.dk '' clock_unsynced '' '' '' '' ''
+        return
+    fi
+
+    stats=$(curl -q -4 -s -I -L -o /dev/null --noproxy '*' \
+        --proto '=https' --proto-redir '=https' --max-redirs 3 \
+        --connect-timeout 4 --max-time 8 \
+        -w '%{http_code} %{time_total} %{remote_ip}\n' https://danquah.dk/ 9>&-) || rc=$?
+    read -r code seconds addr <<EOF
+$stats
+EOF
+    [ "$code" != 000 ] || code=
+    ms=$(awk -v seconds="$seconds" 'BEGIN { if (seconds != "") printf "%.0f", seconds * 1000 }')
+    case "$rc:$code" in
+        0:2??) result=ok ;;
+        0:*) result=http_error ;;
+        6:*) result=dns_error ;;
+        28:*) result=timeout ;;
+        35:*|51:*|60:*|77:*) result=tls_error ;;
+        *) result=request_error ;;
+    esac
+    save_sample https danquah.dk "$addr" "$result" '' '' '' "$ms" "$code"
+}
+
+uptime_s() {
+    local up
+    read -r up _ < /proc/uptime || return 1
+    printf '%s\n' "${up%%.*}"
+}
+
+main() {
+    local next now tick=0
+    read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
+    exec 9> /var/lock/network-quality.lock
+    flock -n 9 || exit 1
+    next=$(uptime_s) || exit 1
+    while :; do
+        probe_ping 192.168.0.1 192.168.0.1
+        probe_ping 8.8.8.8 8.8.8.8
+        probe_ping bodil.flab.dk 195.201.171.166
+        if [ "$tick" = 0 ]; then
+            probe_dns
+            probe_https
+        fi
+
+        tick=$(((tick + 1) % 5))
+        next=$((next + 60))
+        now=$(uptime_s) || exit 1
+        [ "$next" -ge "$now" ] || next=$now
+        sleep "$((next - now))" 9>&-
+    done
+}
+
+main

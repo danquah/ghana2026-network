@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+mount_dir=/mnt/mmcblk0p1
+
+snapshot() {
+    [ -f "$1" ] || return 0
+    cmp -s "$1" "$2" && return 0
+
+    cp "$1" "$tmp"
+    if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l)" -eq 0 ]; then
+        sed -i '$d' "$tmp"
+    fi
+    [ -s "$tmp" ] || return 0
+    cmp -s "$tmp" "$2" || mv -f "$tmp" "$2"
+}
+
+# Wait for NTP so Git records a valid commit time.
+[ -f /var/state/dnsmasqsec ] || exit 0
+exec 9>/var/lock/monitoring-upload.lock
+flock -n 9 || exit 0
+cd "$mount_dir"
+awk -v dir="$mount_dir" '
+    $1 == "/dev/mmcblk0p1" && $2 == dir && $4 ~ /^rw(,|$)/ { found = 1; exit }
+    END { exit !found }
+' /proc/mounts || { echo 'microSD is not mounted read-write' >&2; exit 1; }
+
+cd .monitoring-upload
+[ -d .git ] || { echo 'upload Git repository is missing' >&2; exit 1; }
+tmp=.git/monitoring-snapshot
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+mkdir -p network-quality
+for file in ../network-quality/*.csv; do
+    snapshot "$file" "network-quality/${file##*/}"
+done
+snapshot ../boot-history.log boot-history.log
+
+git add -- network-quality
+if [ -f boot-history.log ]; then
+    git add -- boot-history.log
+fi
+if git diff --cached --quiet; then
+    git rev-parse --verify HEAD >/dev/null 2>&1 || exit 0
+else
+    [ "$?" -eq 1 ] || exit 1
+    git commit -m 'Record Beryl monitoring data'
+fi
+
+# Push even without a new commit: a prior attempt may have failed.
+git push origin HEAD:refs/heads/telemetry
