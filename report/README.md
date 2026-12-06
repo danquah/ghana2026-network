@@ -4,7 +4,7 @@ An interactive, client-side historical explorer built from the `telemetry` branc
 
 ## Controls
 
-- **Time range:** 24h / 7d / 30d / all; explicit UTC start/end inputs; previous-range and zoom-out buttons.
+- **Time range:** 24h / 7d / 30d / all apply immediately, as do valid UTC start/end edits (no Apply step). Invalid/incomplete dates show an inline message without changing the last valid selection. The active preset and available-history limitation are explicit: if collection is shorter than a preset, several buttons can legitimately show the same data. Presets end at the latest observation, not wall-clock now. Previous-range and zoom-out buttons support investigation.
 - **Main chart:** latency, packet loss, or reachability/success. Toggle individual probes; choose automatic, 1m, 5m, 15m, or 1h aggregation. Automatic aggregation targets about 150 points; a 3,000-bin safety limit applies to explicit intervals on long ranges.
 - **Investigation:** hover for values, click to pin, drag a horizontal selection to zoom, double-click to reset. Arrow keys move the inspector; Enter pins; Escape dismisses it.
 - **Overview:** full-history context with a selected-range overlay. Drag to select a range; Enter shows all history. The overview signal is combined public packet loss.
@@ -65,6 +65,17 @@ node --test tests/dashboard.test.cjs
 python3 report/generate.py --data "$data" --output _site
 # Open _site/index.html directly; no server needed.
 ```
+
+Optional real-Chromium UI regressions (desktop/mobile presets, automatic date filtering, validation, UTC in a non-UTC browser, previous-range navigation, URL restore, and short-history feedback):
+
+```sh
+ui_deps=$(mktemp -d)
+npm install --prefix "$ui_deps" playwright@1.65.2
+"$ui_deps/node_modules/.bin/playwright" install chromium
+NODE_PATH="$ui_deps/node_modules" node --test tests/dashboard.browser.cjs
+```
+
+Set `CHROMIUM_PATH` to use an existing compatible Chromium executable. Playwright is a test-only dependency; the published dashboard still has none.
 
 Add `--now 2026-12-06T10:00:00Z` for reproducible output. Keep raw telemetry outside the source checkout. `_site/` and `_telemetry/` are ignored. The generator does not switch branches or push data.
 

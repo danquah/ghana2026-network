@@ -125,7 +125,7 @@
   const latest = Math.floor(Date.parse(data.power_timeline?.latest_observation_at || data.latest_sample_at || data.boots.known_times.at(-1) || data.generated_at) / 60000);
   const firstNetwork = data.collection_started_at ? Math.floor(Date.parse(data.collection_started_at) / 60000) : latest;
   const allStart = Math.min(firstNetwork, ...data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000)), data.power_timeline?.start_utc ? Math.floor(Date.parse(data.power_timeline.start_utc) / 60000) : firstNetwork);
-  const state = {start: Math.max(firstNetwork, latest - 1439), end: latest, metric: 'latency', selected: new Set([1, 2]), resolution: 0, past: [], filter: 'all', search: '', limit: 30, sort: 'id', descending: false};
+  const state = {start: Math.max(firstNetwork, latest - 1439), end: latest, metric: 'latency', selected: new Set([1, 2]), resolution: 0, preset: '24', past: [], filter: 'all', search: '', limit: 30, sort: 'id', descending: false};
   let current, series = [], step = 1, cursor = -1, pinned = false;
   const plot = {w: 920, h: 280, left: 48, right: 12, top: 16, bottom: 32};
   const width = plot.w - plot.left - plot.right, height = plot.h - plot.top - plot.bottom;
@@ -148,7 +148,8 @@
     start = Math.max(allStart, Math.min(latest, Math.floor(start)));
     end = Math.max(start, Math.min(latest, Math.floor(end)));
     if (remember && (start !== state.start || end !== state.end)) state.past.push([state.start, state.end]);
-    state.start = start; state.end = end; pinned = false; state.limit = 30;
+    state.start = start; state.end = end; state.preset = preset; pinned = false; state.limit = 30;
+    $('range-error').textContent = ''; $('to').setCustomValidity('');
     document.querySelectorAll('[data-hours]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hours === preset)));
     render();
   }
@@ -157,6 +158,10 @@
     $('from').value = inputValue(state.start); $('to').value = inputValue(state.end);
     ['from', 'to'].forEach(id => { $(id).min = inputValue(allStart); $(id).max = inputValue(latest); });
     $('range-label').textContent = `${dateLabel(state.start)} → ${dateLabel(state.end)} UTC`;
+    const presetDays = {'24': '24 hours', '168': '7 days', '720': '30 days'};
+    $('range-context').textContent = state.preset === 'all' ? 'All available history' : state.preset
+      ? `Last ${presetDays[state.preset]}${latest - firstNetwork + 1 < Number(state.preset) * 60 ? ' · Showing all available network history (shorter than this range)' : ''} · Ends at latest data`
+      : 'Custom range · UTC';
     $('back').disabled = !state.past.length;
     const n = current;
     $('reach-value').textContent = value(n.reachability, 1, '%');
@@ -409,13 +414,19 @@
     const hours = b.dataset.hours;
     range(hours === 'all' ? allStart : Math.max(firstNetwork, latest - Number(hours) * 60 + 1), latest, true, hours);
   }));
-  $('range-form').addEventListener('submit', e => {
-    e.preventDefault();
+  function applyDates() {
     const start = Date.parse($('from').value + 'Z') / 60000, end = Date.parse($('to').value + 'Z') / 60000;
-    $('to').setCustomValidity(start > end ? 'End must be after start' : '');
-    if ($('range-form').reportValidity() && Number.isFinite(start) && Number.isFinite(end)) range(start, end);
+    $('to').setCustomValidity('');
+    const message = !Number.isFinite(start) || !Number.isFinite(end) ? 'Enter both UTC dates to update the range.'
+      : start > end ? 'From must be before or equal to To.'
+      : !$('from').validity.valid || !$('to').validity.valid ? 'Choose dates within the available history.' : '';
+    $('range-error').textContent = message;
+    if (!message && (start !== state.start || end !== state.end)) range(start, end);
+  }
+  $('range-form').addEventListener('submit', e => { e.preventDefault(); applyDates(); });
+  ['from', 'to'].forEach(id => {
+    ['input', 'change'].forEach(event => $(id).addEventListener(event, applyDates));
   });
-  ['from', 'to'].forEach(id => $(id).addEventListener('input', () => $('to').setCustomValidity('')));
   $('back').addEventListener('click', () => { const previous = state.past.pop(); if (previous) range(...previous, false); });
   $('zoom-out').addEventListener('click', () => range(state.start - span() / 2, state.end + span() / 2));
   ['metric', 'resolution'].forEach(id => $(id).addEventListener('change', () => { state[id] = id === 'resolution' ? Number($(id).value) : $(id).value; render(); }));
@@ -455,7 +466,7 @@
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.has('from') && hash.has('to')) {
     const start = Number(hash.get('from')), end = Number(hash.get('to'));
-    if (Number.isFinite(start) && Number.isFinite(end) && start <= end) { state.start = Math.floor(Math.max(allStart, Math.min(latest, start))); state.end = Math.floor(Math.max(state.start, Math.min(latest, end))); document.querySelectorAll('[data-hours]').forEach(b => b.setAttribute('aria-pressed', 'false')); }
+    if (Number.isFinite(start) && Number.isFinite(end) && start <= end) { state.start = Math.floor(Math.max(allStart, Math.min(latest, start))); state.end = Math.floor(Math.max(state.start, Math.min(latest, end))); state.preset = null; document.querySelectorAll('[data-hours]').forEach(b => b.setAttribute('aria-pressed', 'false')); }
     if (['latency', 'loss', 'success'].includes(hash.get('metric'))) state.metric = hash.get('metric');
     if (hash.has('probes')) state.selected = new Set(hash.get('probes').split(',').filter(s => /^[0-4]$/.test(s)).map(Number));
   }
