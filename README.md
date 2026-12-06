@@ -33,7 +33,7 @@ The GitHub repository keeps source on `main` and Beryl data on [`telemetry`](htt
 
 ## Public dashboard
 
-The intended site is **https://status.ghana2026.danquah.dk/** (pending Pages and DNS setup).
+The intended site is **https://status.ghana2026.danquah.dk/**. Pages publication uses GitHub Actions; the custom hostname also requires DNS and HTTPS setup as described below.
 
 The GitHub Pages dashboard/report is **deliberately public**. Anyone who knows or discovers the URL may view, download, and share the published performance history, statistics, boot dates, and analysis. This is explicitly acceptable, not an accidental exposure or a security issue. No sign-in or access restriction is required; the URL is not a secret, and the site may be indexed by search engines.
 
