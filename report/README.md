@@ -16,6 +16,12 @@ An interactive, client-side historical explorer built from the private `telemetr
 
 Routine build cadence and methodology are in the footer, not a banner. Warnings appear only for stale/missing data or excluded measurements. The layout adapts to phones. JavaScript is required for the explorer; `summary.json` also supplies static 24h/7d/all statistics.
 
+## Public access policy
+
+The owner explicitly intends the Pages dashboard/report and its published data to be **publicly accessible**. Anyone who knows or discovers the URL may view, download, and share the performance timeline, aggregate statistics, recorded boot dates, and analysis. This is acceptable by design, not an accidental disclosure or a security issue. Do not add authentication or treat public access to these published measurements as a problem.
+
+The URL is not an access-control mechanism: links can be shared and search engines may index the site. This policy does not authorize publishing credentials, keys, client identifiers, or making the repository public. The source repository and raw telemetry remain private; the existing publication boundary still applies.
+
 ## Data and metric definitions
 
 Published output is `index.html`, `summary.json`, and `.nojekyll`. It exposes **derived per-minute measurements, aggregate statistics, and boot dates**. No raw CSV rows, boot identifiers, addresses from the logs, client details, deploy keys, or credentials are included. A minute containing only one measurement naturally has the same numeric value as that measurement; the performance timeline is intentionally public, not anonymized beyond removing identifiers.
@@ -59,16 +65,47 @@ Add `--now 2026-12-06T10:00:00Z` for reproducible output. Keep raw telemetry out
 
 ## GitHub Pages setup
 
-The repository is private; its Pages site can be public. Publication intentionally exposes the performance timeline and recorded boot timestamps. Private-repository Pages requires an eligible GitHub plan. Do **not** make the telemetry repository public as a workaround.
+The repository is private; its Pages site is deliberately public, as authorized in the [public access policy](#public-access-policy). Private-repository Pages requires an eligible GitHub plan. Do **not** make the telemetry repository public as a workaround.
 
 1. In [Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable Pages and select **GitHub Actions** as the deployment source.
 2. Ensure Actions is enabled and the `github-pages` deployment environment allows unattended deployment from `main`.
 3. Run **Actions → Publish network dashboard → Run workflow** on `main`.
-4. Expected URL: **https://danquah.github.io/ghana2026-network/**. The deployment job's `page_url` is authoritative if account-level custom domains are configured.
+4. Configure the custom domain below. The intended canonical URL is **https://status.ghana2026.danquah.dk/**, with no repository-name path. Before custom-domain configuration, the default project URL is `https://danquah.github.io/ghana2026-network/` (an account-level custom domain may affect this). The deployment job's `page_url` is authoritative.
 
 The workflow also runs on dashboard-code changes and at **00:17, 04:17, 08:17, 12:17, 16:17, 20:17 UTC**. The offset allows the hourly upload to finish and avoids minute-zero congestion. Schedules are best-effort and execute from the default branch. Each build tests Python and JavaScript, checks out current telemetry, generates sanitized output, and uploads only `_site`. Deployment uses GitHub's short-lived Pages/OIDC credentials, not a personal token. No generated-file commits, writes to `telemetry`, or router connections occur. Failed builds leave the previous successful deployment intact.
 
 **Initial publishing limitation:** the development credential was rejected when pushing `.github/workflows/report.yml` because it lacks the `workflow` permission, and it cannot configure Pages. The implementation therefore remains local until a suitably authorized credential pushes it and Pages is enabled. Routine scheduled builds need no personal credential once set up.
+
+## Custom domain: status.ghana2026.danquah.dk
+
+### GitHub
+
+1. Recommended: in the **danquah account's Settings → Pages**, verify ownership of `status.ghana2026.danquah.dk`. GitHub supplies a TXT record name and value; copy those into DNS and complete verification. Keep the TXT record afterward. This reduces the risk of another GitHub account claiming the hostname. This is an account-level setting, separate from the repository's Pages settings.
+2. In [the repository's Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable the site with **GitHub Actions** as source and set **Custom domain** to `status.ghana2026.danquah.dk` (hostname only, no scheme or path). Save it before pointing DNS at GitHub. The domain setting requires suitable Pages permissions and an eligible plan for this private repository.
+
+### DNS
+
+At the authoritative DNS provider, add:
+
+| Type | Name, if editing the `danquah.dk` zone | Target | TTL |
+| --- | --- | --- | --- |
+| CNAME | `status.ghana2026` | `danquah.github.io.` | 300 seconds or provider default |
+
+If the provider instead manages a delegated `ghana2026.danquah.dk` zone, use `status` as the name. Some providers expect the full hostname `status.ghana2026.danquah.dk`; check the resulting name rather than accidentally appending the zone twice. A trailing dot on the target marks it as absolute; providers that reject it generally accept `danquah.github.io` without the dot.
+
+The target is **`danquah.github.io`**, not a URL, the repository path, or `github.com`. Remove conflicting A/AAAA/CNAME records at this exact hostname only. Do not change the root domain, wildcard records, or unrelated hosts. If using Cloudflare, leave this record **DNS only** (not proxied) for GitHub's DNS checks and certificate provisioning. Do not add a wildcard pointing at GitHub Pages.
+
+### HTTPS and checks
+
+After DNS propagates and a first deployment succeeds:
+
+1. Wait for the repository's Pages DNS check and certificate provisioning to finish; this can take time, sometimes up to 24 hours.
+2. Enable **Enforce HTTPS** in the repository's Pages settings once available.
+3. Check `https://status.ghana2026.danquah.dk/`, chart interaction, and `/summary.json`. The site uses relative asset/data links, so it needs no repository-prefix rewrite for this hostname.
+
+The custom-domain setting lives in GitHub Pages, not in this workflow's build inputs. With custom Actions deployment, a generated `CNAME` file is not required and is ignored; merely committing one does not configure the domain. No server, router port forwarding, separate hosting, or DNS-provider API credentials are needed.
+
+If retiring or moving the site, remove/repoint the DNS record rather than leaving it aimed at an unclaimed Pages site.
 
 ## Router improvements
 
