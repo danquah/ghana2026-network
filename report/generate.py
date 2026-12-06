@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private-telemetry -> public-aggregate dashboard. Standard library only."""
+"""Build a public historical dashboard from router telemetry. Standard library only."""
 from __future__ import annotations
 
 import argparse

@@ -1,4 +1,4 @@
-"""Synthetic tests only: raw/private telemetry must not be checked into main."""
+"""Synthetic test fixtures only; real router measurements belong on telemetry."""
 import csv
 from datetime import datetime, timedelta
 import importlib.util

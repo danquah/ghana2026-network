@@ -12,7 +12,7 @@ ssh -a root@192.168.10.1 'cat /mnt/mmcblk0p1/boot-history.log'
 
 Each line contains a UTC boot time and a kernel boot ID. `unsynced` in place of the time means the clock was not ready. If a later line has a UTC time and the same ID, the two lines refer to one boot. If only `unsynced` exists, the boot time is unknown.
 
-The Beryl also pushes `boot-history.log` to the private repository's `telemetry` branch each hour. A power cut cannot be logged while the router is off. The next boot and successful upload report the restart, not the start of the outage.
+The Beryl also pushes `boot-history.log` to the repository's `telemetry` branch each hour. A power cut cannot be logged while the router is off. The next boot and successful upload report the restart, not the start of the outage.
 
 ## Check the logger
 

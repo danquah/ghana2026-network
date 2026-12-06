@@ -1,6 +1,6 @@
 # Network dashboard
 
-An interactive, client-side historical explorer built from the private `telemetry` branch. Inspired by monitoring dashboards rather than a narrative report. The generated page is self-contained: no chart service, web fonts, analytics, backend, or browser network requests.
+An interactive, client-side historical explorer built from the `telemetry` branch. Inspired by monitoring dashboards rather than a narrative report. The generated page is self-contained: no chart service, web fonts, analytics, backend, or browser network requests.
 
 ## Controls
 
@@ -20,7 +20,7 @@ Routine build cadence and methodology are in the footer, not a banner. Warnings 
 
 The owner explicitly intends the Pages dashboard/report and its published data to be **publicly accessible**. Anyone who knows or discovers the URL may view, download, and share the performance timeline, aggregate statistics, recorded boot dates, and analysis. This is acceptable by design, not an accidental disclosure or a security issue. Do not add authentication or treat public access to these published measurements as a problem.
 
-The URL is not an access-control mechanism: links can be shared and search engines may index the site. This policy does not authorize publishing credentials, keys, client identifiers, or making the repository public. The source repository and raw telemetry remain private; the existing publication boundary still applies.
+The URL is not an access-control mechanism: links can be shared and search engines may index the site. The repository and raw monitoring telemetry do not have to remain private; making them public is an owner choice, not a security problem in itself. Credentials, private keys, and client identifiers must still be excluded from public files. The generated site's choice to omit raw CSV rows and boot identifiers is independent of repository visibility. Documentation edits do not change GitHub's visibility setting.
 
 ## Data and metric definitions
 
@@ -42,7 +42,7 @@ Probe indices refer to the included probe metadata. State codes are unknown / OK
 - **Latency:** median/P95 across per-minute medians of recorded probe-average RTT (ICMP) or elapsed request duration (DNS/HTTPS). Not individual-packet quantiles. Request failures with durations are included. Chart latency bins take the median of those minute values; loss bins are weighted by sent packets. Empty/unanswered latency bins break the line.
 - **Events:** consecutive same-kind affected UTC minutes become an episode. Both public paths unanswered plus a responding gateway suggests upstream trouble; all three unanswered suggests local-link trouble; a missing gateway leaves the cause unclassified. Neither proves a power cut. A single target failing remains a path issue. DNS/HTTPS failures are separate. A missing-data event means no usable ICMP observations, not internet downtime. Counts are affected sampling minutes, not outage start/end measurements.
 - **Probe history:** block color shows the worst observed result, not a failure lasting the whole block. Stripes identify incomplete ping coverage. DNS/HTTPS normally run every five minutes and do not have a one-minute coverage expectation. Bodil and the website share a host; they are not independent providers.
-- **Boots:** deduplicate by private ID before publishing dates. The first dated boot is a baseline; only later dated boots count as observed restarts. Unknown-time boots remain a count, not an invented date. No confirmed mains-outage count or power-off duration is calculated.
+- **Boots:** deduplicate by boot ID before publishing dates. The first dated boot is a baseline; only later dated boots count as observed restarts. Unknown-time boots remain a count, not an invented date. No confirmed mains-outage count or power-off duration is calculated.
 - **Clock/data quality:** timestamp unsynced rows only if a matching known boot time allows boot-time-plus-uptime reconstruction. Disclose estimated, unresolvable, invalid, and duplicate rows. Import complete CSV lines only; validate schema, numeric fields, packet counts, results and timestamps. Flag telemetry over two hours behind at build time, and builds over six hours old in the browser.
 
 Sequential probes can cross UTC minute boundaries. This conservatively lowers paired coverage rather than manufacturing an outage. A future collector cycle ID would improve pairing. Client Wi-Fi reception, bandwidth, and actual mains power are not measured.
@@ -65,7 +65,7 @@ Add `--now 2026-12-06T10:00:00Z` for reproducible output. Keep raw telemetry out
 
 ## GitHub Pages setup
 
-The repository is private; its Pages site is deliberately public, as authorized in the [public access policy](#public-access-policy). Private-repository Pages requires an eligible GitHub plan. Do **not** make the telemetry repository public as a workaround.
+The Pages site is deliberately public, as authorized in the [public access policy](#public-access-policy). The repository may be public or private at the owner's discretion. GitHub Pages on a private repository requires an eligible paid plan; public repositories can use Pages on GitHub Free.
 
 1. In [Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable Pages and select **GitHub Actions** as the deployment source.
 2. Ensure Actions is enabled and the `github-pages` deployment environment allows unattended deployment from `main`.
@@ -81,7 +81,7 @@ The workflow also runs on dashboard-code changes and at **00:17, 04:17, 08:17, 1
 ### GitHub
 
 1. Recommended: in the **danquah account's Settings → Pages**, verify ownership of `status.ghana2026.danquah.dk`. GitHub supplies a TXT record name and value; copy those into DNS and complete verification. Keep the TXT record afterward. This reduces the risk of another GitHub account claiming the hostname. This is an account-level setting, separate from the repository's Pages settings.
-2. In [the repository's Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable the site with **GitHub Actions** as source and set **Custom domain** to `status.ghana2026.danquah.dk` (hostname only, no scheme or path). Save it before pointing DNS at GitHub. The domain setting requires suitable Pages permissions and an eligible plan for this private repository.
+2. In [the repository's Settings → Pages](https://github.com/danquah/ghana2026-network/settings/pages), enable the site with **GitHub Actions** as source and set **Custom domain** to `status.ghana2026.danquah.dk` (hostname only, no scheme or path). Save it before pointing DNS at GitHub. The domain setting requires suitable Pages permissions and, if the repository remains private, an eligible GitHub plan.
 
 ### DNS
 
@@ -111,7 +111,7 @@ If retiring or moving the site, remove/repoint the DNS record rather than leavin
 
 None is needed to use the current dashboard. The development environment cannot reach `192.168.10.1`; no live changes were deployed.
 
-1. **Cycle ID and start/end uptime per probe.** A boot ID plus scheduled tick would pair sequential probes across UTC minute boundaries and expose delayed collection. Keep identifiers private; version the CSV schema and preserve existing imports.
+1. **Cycle ID and start/end uptime per probe.** A boot ID plus scheduled tick would pair sequential probes across UTC minute boundaries and expose delayed collection. Continue omitting cycle identifiers from the generated site; version the CSV schema and preserve existing imports.
 2. **One-minute router-health heartbeat**, separate from probes: uptime, clock state, actual WAN device, carrier/link, default route presence, RX/TX/error/drop counters, available memory/load, and microSD mount/free-space state. Discover the device with `ubus call network.interface.wan status` after confirming routing roles. No client MACs, SSIDs, external addresses, credentials or packet payloads are needed. Reuse microSD-only writes, locks, fsync, complete-line uploads and strict timeouts. This would add useful WAN/link and router-health series to the dashboard. It still cannot log while off or with broken storage; check write and CPU overhead first.
 3. **Independent five-minute HTTPS check** at a different provider, with a tiny known response/status, verified TLS and strict timeout. The current website shares Bodil's server. Optionally add an explicit query to an independent DNS resolver alongside—not instead of—the configured resolver. Skip TLS before clock sync; no bulk speed tests.
 4. **Reboot context:** back up and commit the installed boot logger source at the next local session. Mark planned maintenance reboots. Check whether the hardware exposes a reliable reset reason rather than assuming it does. If the MTN router has a documented local API, modem uptime and radio metrics would help, but no endpoint or credentials are assumed.

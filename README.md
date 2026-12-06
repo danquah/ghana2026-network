@@ -29,7 +29,7 @@ The 4 December 2026 session set `User root` for `Host 192.168.10.1` in the Mac's
 - [Network quality monitoring](network-quality-monitoring.md): Beryl collector, microSD storage, and CSV export.
 - [Network dashboard](report/README.md): Interactive historical explorer, analysis definitions, four-hourly GitHub Pages publishing, and proposed router improvements.
 
-The private GitHub repository keeps source on `main` and Beryl data on [`telemetry`](https://github.com/danquah/ghana2026-network/tree/telemetry).
+The GitHub repository keeps source on `main` and Beryl data on [`telemetry`](https://github.com/danquah/ghana2026-network/tree/telemetry).
 
 ## Public dashboard
 
@@ -37,4 +37,4 @@ The intended site is **https://status.ghana2026.danquah.dk/** (pending Pages and
 
 The GitHub Pages dashboard/report is **deliberately public**. Anyone who knows or discovers the URL may view, download, and share the published performance history, statistics, boot dates, and analysis. This is explicitly acceptable, not an accidental exposure or a security issue. No sign-in or access restriction is required; the URL is not a secret, and the site may be indexed by search engines.
 
-This policy applies to the published dashboard and data, not to credentials or a change in repository visibility. Keep the repository and raw telemetry private and continue excluding secrets and client identifiers from publication. See [Pages and custom-domain setup](report/README.md#custom-domain-statusghana2026danquahdk).
+There is no requirement for the repository or raw monitoring telemetry to remain private; repository visibility is an owner choice. Credentials, private keys, and client identifiers must still be excluded from public files. The generated dashboard deliberately omits raw CSV rows and boot identifiers, regardless of repository visibility. Changing this documentation does not change GitHub's visibility setting. See [Pages and custom-domain setup](report/README.md#custom-domain-statusghana2026danquahdk).

@@ -44,11 +44,11 @@ Use empty fields for values that do not apply. Distinguish a timeout, a DNS or T
 
 ## Dashboard
 
-The [network dashboard](report/README.md) builds an interactive historical explorer from the `telemetry` branch every four hours using GitHub Actions. It supports custom time ranges, chart zoom and hover inspection, probe selection, latency/loss/success metrics, searchable events, and range-specific analysis. Only derived per-minute measurements, aggregate statistics, and boot dates go to GitHub Pages; raw CSVs and boot identifiers remain private. See the dashboard guide for the one-time Pages setup and metric definitions.
+The [network dashboard](report/README.md) builds an interactive historical explorer from the `telemetry` branch every four hours using GitHub Actions. It supports custom time ranges, chart zoom and hover inspection, probe selection, latency/loss/success metrics, searchable events, and range-specific analysis. Only derived per-minute measurements, aggregate statistics, and boot dates go to GitHub Pages; raw CSVs and boot identifiers remain on the `telemetry` branch and are not included in the generated site. That branch may be public if the repository is made public. See the dashboard guide for the one-time Pages setup and metric definitions.
 
 ## Export and analysis
 
-The Beryl pushes complete rows to the private repository's `telemetry` branch at the start of each UTC hour. The branch contains the daily and unsynced CSVs under `network-quality/` and the [boot history](power-outage-monitoring.md) in `boot-history.log`. The upload does not stop or wait for the collector. If GitHub is unreachable, the next scheduled run retries. The microSD files are the source of record.
+The Beryl pushes complete rows to the repository's `telemetry` branch at the start of each UTC hour. The branch contains the daily and unsynced CSVs under `network-quality/` and the [boot history](power-outage-monitoring.md) in `boot-history.log`. The upload does not stop or wait for the collector. If GitHub is unreachable, the next scheduled run retries. The microSD files are the source of record.
 
 The [upload script](router/push-monitoring) runs as `/usr/sbin/push-monitoring` from root's crontab. It uses `/mnt/mmcblk0p1/.monitoring-upload` as a Git work tree. Keep the Beryl's write deploy key in `/root/.ssh` and out of Git and microSD. To check the upload:
 
