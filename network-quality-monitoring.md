@@ -12,7 +12,7 @@ The Beryl collects network quality data through **10 March 2027 inclusive** (Gha
 | 5 minutes | `danquah.dk` via the Beryl's configured resolver | DNS result and elapsed time. |
 | 5 minutes | `https://danquah.dk/` | HTTPS `HEAD` result, status code, and elapsed time. Certificate checks stay enabled. |
 
-Use three pings per target and time limits on all probes. Bodil also hosts `danquah.dk`, so those two probes do not represent independent providers. Google is the second public path. Source: [Bodil host notes](../../Flab/flab-control/hosts/bodil.md) and [project register](../../Flab/flab-control/projects.md). No server changes or SSH access to Bodil are needed.
+Use three pings per target and time limits on all probes. Bodil also hosts `danquah.dk`, so those two probes do not represent independent providers. Google is the second public path. No server changes or SSH access to Bodil are needed.
 
 ## Collector
 

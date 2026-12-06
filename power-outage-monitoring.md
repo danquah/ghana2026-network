@@ -36,4 +36,4 @@ Before a firmware update or reset, copy the log, `/etc/init.d/boot-history`, and
 
 On 4 December 2026, the normal system log was in RAM, `wtmp` was empty, and no persistent or remote system log was configured. No earlier boot records were found. The new service saved the active boot time, `2026-12-02T22:39:51Z`, to microSD. A rerun did not add a duplicate. The router was not rebooted to test startup.
 
-Source: [MT1300: Log startup time to SD card](session://01a23ff1-db1d-7139-b4b7-895baaf1de46?turns=8), 4 December 2026. The install commands and script source are in turn 8.
+The boot-history script source is not yet checked into this repository. Retrieve `/etc/init.d/boot-history` and `/usr/sbin/log-boot-history` from the Beryl before modifying or reinstalling the logger.
