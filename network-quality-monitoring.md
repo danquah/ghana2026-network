@@ -44,7 +44,7 @@ Use empty fields for values that do not apply. Distinguish a timeout, a DNS or T
 
 ## Dashboard
 
-The [network dashboard](report/README.md) builds an interactive historical explorer from the `telemetry` branch every four hours using GitHub Actions. It supports custom time ranges, chart zoom and hover inspection, probe selection, latency/loss/success metrics, searchable events, and range-specific analysis. Only derived per-minute measurements, aggregate statistics, and boot dates go to GitHub Pages; raw CSVs and boot identifiers remain on the `telemetry` branch and are not included in the generated site. That branch may be public if the repository is made public. See the dashboard guide for the one-time Pages setup and metric definitions.
+The [network dashboard](report/README.md) builds an interactive historical explorer from the `telemetry` branch. GitHub Actions runs at 17 minutes past each UTC hour, after the scheduled Beryl upload. It supports custom time ranges, chart zoom and hover inspection, probe selection, latency/loss/success metrics, searchable events, and range-specific analysis. Only derived per-minute measurements, aggregate statistics, and boot dates go to GitHub Pages; raw CSVs and boot identifiers remain on the `telemetry` branch and are not included in the generated site. That branch may be public if the repository is made public. See the dashboard guide for the one-time Pages setup and metric definitions.
 
 ## Export and analysis
 
