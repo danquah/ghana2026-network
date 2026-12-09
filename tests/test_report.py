@@ -191,6 +191,7 @@ class ReportTest(unittest.TestCase):
         payload = r.generate(self.root, self.root / 'site', NOW)
         day = r.minute(r.timestamp('2026-12-06T00:00:00Z')) // 1440
         self.assertEqual(payload['internet_usage'], [[day - 1, 100, 20, 5], [day, 250, 50, 10]])
+        self.assertEqual(payload['internet_usage_through'], '2026-12-06T00:30:00Z')
         self.assertEqual(payload['diagnostics']['invalid_rows'], 0)
 
     def test_history_aggregates_multiple_checks_per_minute(self):

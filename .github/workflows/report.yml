@@ -2,8 +2,8 @@ name: Publish network dashboard
 
 on:
   schedule:
-    # After the hourly router upload, away from GitHub's congested minute zero.
-    - cron: '17 * * * *'
+    # Leave time for the minute-zero router upload, which times out after four minutes.
+    - cron: '7 * * * *'
   workflow_dispatch:
   push:
     branches: [main]

@@ -32,7 +32,7 @@ body{background:var(--background)}.dashboard{max-width:1440px;margin:auto;paddin
 </section>
 <section class="panel throughput-panel"><div class="panel-header"><h2>Throughput to Bodil</h2><span class="subtle">Hourly · 2 MB per direction</span></div>
 <div id="throughput-plots"></div><div id="throughput-note" class="panel-note"></div></section>
-<section class="panel usage-panel"><div class="panel-header"><h2>Internet data usage</h2><span class="subtle">Beryl uplink · totals by UTC day</span></div>
+<section class="panel usage-panel"><div class="panel-header"><h2>Internet data usage</h2><span id="usage-through" class="subtle">Beryl uplink</span></div>
 <div id="usage-table" class="table-scroll" hidden><table><thead><tr><th>Date (UTC)</th><th>Download</th><th>Upload</th><th>Total</th><th>Coverage</th></tr></thead><tbody id="usage-body"></tbody></table></div>
 <p id="usage-empty" class="panel-note">No usage measurements in this range.</p>
 <p class="panel-note">Selected dates show whole-day observed totals. Partial coverage excludes unmeasured traffic. These are not MTN billing totals.</p></section>

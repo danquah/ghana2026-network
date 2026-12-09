@@ -396,6 +396,7 @@ def load_usage(data, now):
 
     totals = {}
     previous = None
+    last_counted = None
     for end, (epoch, down, up) in sorted(samples.items()):
         if previous is not None:
             start, old_epoch, old_down, old_up = previous
@@ -407,12 +408,15 @@ def load_usage(data, now):
                 total[0] += down - old_down
                 total[1] += up - old_up
                 total[2] += end - start
+                last_counted = end
         previous = end, epoch, down, up
-    return [[day, *values] for day, values in sorted(totals.items())]
+    through = iso(datetime.fromtimestamp(last_counted * 60, UTC)) if last_counted is not None else None
+    return [[day, *values] for day, values in sorted(totals.items())], through
 
 
 def generate(data, output, now):
     samples, boots, diagnostics, heartbeats = load(data, now)
+    usage, usage_through = load_usage(data, now)
     power_timeline = build_power_timeline(heartbeats, boots)
     latest = samples[-1].time if samples else None
     end = timestamp(power_timeline['latest_observation_at']) or latest or now
@@ -433,7 +437,7 @@ def generate(data, output, now):
                    diagnostics=diagnostics, windows=windows, history=build_history(samples),
                    power_timeline=power_timeline, analysis_notes=notes,
                    throughput=load_throughput(data, now),
-                   internet_usage=load_usage(data, now),
+                   internet_usage=usage, internet_usage_through=usage_through,
                    boots=dict(known_times=[iso(t) for t in sorted(t for t in boots.values() if t)],
                               baseline_at=iso(next(iter(boots.values()), None)),
                               restart_times=[marker['utc'] for marker in power_timeline['restart_markers']],
