@@ -1,0 +1,4 @@
+utc,direction,result,bytes,duration_ms
+2026-12-09T11:44:00Z,,started,,
+2026-12-09T11:44:00Z,down,ok,2000000,2580.080
+2026-12-09T11:44:00Z,up,ok,2000000,2338.444
