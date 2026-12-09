@@ -198,9 +198,11 @@
       note.textContent = 'No throughput results in this range.';
       return;
     }
-    note.textContent = 'Points show completed transfers; × marks a failed attempt. Blank periods have no result. Scales differ by direction.';
+    note.textContent = 'Fill joins consecutive successful hours. A × marks a failed attempt. Blank periods have no result. Scales differ by direction.';
     const viewWidth = Math.max(300, Math.round(root.clientWidth));
     const px = m => 48 + (m - state.start + .5) / span() * (viewWidth - 62);
+    const baseline = 70;
+    const stemWidth = Math.min(4, 60 * (viewWidth - 62) / span());
     for (const [key, name, color] of [['down', 'Download', 'var(--chart-1)'], ['up', 'Upload', 'var(--chart-2)']]) {
       const samples = rows.filter(row => row[1] === key);
       const success = samples.filter(row => row[2] === 'ok').length;
@@ -209,18 +211,41 @@
       const title = `${name} (Mbps): ${success} complete · ${timeout} timed out · ${samples.length - success - timeout} other failures`;
       const svg = svgAdd(root, 'svg', {viewBox: `0 0 ${viewWidth} 112`, role: 'img', 'aria-label': title});
       svgAdd(svg, 'text', {x: 14, y: 13}, title);
-      for (const [y, label] of [[26, String(max)], [70, '0']]) {
+      for (const [y, label] of [[26, String(max)], [baseline, '0']]) {
         svgAdd(svg, 'line', {x1: 48, x2: viewWidth - 14, y1: y, y2: y, stroke: 'var(--border)'});
         svgAdd(svg, 'text', {x: 44, y: y + 3, 'text-anchor': 'end'}, label);
       }
+      const area = svgAdd(svg, 'g', {fill: color, 'fill-opacity': .28, 'pointer-events': 'none', 'aria-hidden': 'true'});
+      let path = '', firstX, lastX, lastY, lastHour;
+      function finishArea() {
+        if (!path) return;
+        if (firstX === lastX) {
+          svgAdd(area, 'rect', {x: lastX - stemWidth / 2, y: lastY, width: stemWidth, height: baseline - lastY});
+        } else {
+          svgAdd(area, 'path', {d: `${path}L${lastX},${baseline}Z`});
+        }
+        path = '';
+      }
       for (const [minute, , result, mbps] of samples) {
         const xpos = px(minute);
+        const ypos = baseline - mbps / max * 44;
+        const hour = Math.floor(minute / 60);
+        if (result !== 'ok' || hour !== lastHour + 1) finishArea();
+        if (result === 'ok') {
+          if (!path) {
+            firstX = xpos;
+            path = `M${firstX},${baseline}`;
+          }
+          path += `L${xpos},${ypos}`;
+          lastX = xpos; lastY = ypos; lastHour = hour;
+        }
         const mark = result === 'ok'
-          ? svgAdd(svg, 'circle', {cx: xpos, cy: 70 - mbps / max * 44, r: 2.6, fill: color})
+          ? svgAdd(svg, 'circle', {cx: xpos, cy: ypos, r: 2.6, fill: color})
           : svgAdd(svg, 'text', {x: xpos, y: 85, 'text-anchor': 'middle'}, '×');
         const detail = result === 'ok' ? `${value(mbps, 2)} Mbps` : result.replaceAll('_', ' ');
         svgAdd(mark, 'title', {}, `${dateLabel(minute)} UTC · ${detail}`);
       }
+      finishArea();
       for (const [minute, anchor] of [[state.start, 'start'], [state.end, 'end']]) {
         if (anchor === 'end' && state.start === state.end) continue;
         svgAdd(svg, 'text', {x: px(minute), y: 103, 'text-anchor': anchor}, `${dateLabel(minute)} UTC`);

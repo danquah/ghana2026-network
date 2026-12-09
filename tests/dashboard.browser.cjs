@@ -11,7 +11,9 @@ function html(minutes) {
   const points = [start, end - 60, end].flatMap(t => [0, 1, 2].map(p => [t, p, 1, 1, 1, 3, 3, 40, 1]));
   const data = {collection_started_at: stamp(start), latest_sample_at: stamp(end), generated_at: stamp(end),
     history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https', cadence_seconds: i < 3 ? 60 : 300}))},
-    throughput: [[end - 110, 'down', 'ok', 32], [end - 110, 'up', 'timeout', null]],
+    throughput: [[end - 410, 'down', 'ok', 8], [end - 350, 'down', 'ok', 12],
+      [end - 230, 'down', 'ok', 16], [end - 170, 'down', 'timeout', null],
+      [end - 110, 'down', 'ok', 32], [end - 110, 'up', 'timeout', null]],
     internet_usage: [[Math.floor(end / 1440) - 2, 2e9, 1e9, 45]],
     internet_usage_through: stamp(end - 1),
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
@@ -87,11 +89,20 @@ test('short-history presets explain identical ranges, including on mobile', asyn
   assert.equal(await page.locator('#range-context').textContent(), 'All available history');
 });
 
-test('throughput shows speeds and timeouts only inside the selected range', async t => {
+test('throughput shades successful hours without painting over gaps or timeouts', async t => {
   const page = await dashboard(t, 600, 390);
   const plots = page.locator('#throughput-plots');
-  assert.match(await plots.locator('circle title').textContent(), /32\.00 Mbps/);
+  assert.match(await plots.locator('circle title').last().textContent(), /32\.00 Mbps/);
   assert.match(await plots.getByRole('img', {name: /Upload/}).getAttribute('aria-label'), /1 timed out/);
+  const download = plots.getByRole('img', {name: /Download/});
+  const painted = await download.evaluate(svg => {
+    const points = [...svg.querySelectorAll('circle')].map(mark => mark.cx.baseVal.value);
+    const shapes = [...svg.querySelectorAll('path, rect')];
+    const filled = x => shapes.some(shape => shape.isPointInFill(new DOMPoint(x, 68)));
+    return [filled((points[0] + points[1]) / 2), filled((points[1] + points[2]) / 2),
+      filled((points[2] + points[3]) / 2), filled(points[3])];
+  });
+  assert.deepEqual(painted, [true, false, false, true]);
   await page.locator('#from').fill(stamp(end - 60).slice(0, 16));
   assert.equal(await plots.locator('svg').count(), 0);
   assert.equal(await page.locator('#throughput-note').textContent(), 'No throughput results in this range.');
