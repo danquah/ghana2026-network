@@ -52,6 +52,20 @@ The payload budget is **96 MB/day**, or **2.016 GB (GHS 2.93)** for a three-week
 
 The probe reserves the hourly slot on microSD before sending data. A restart in that hour cannot repeat the test. Each finished direction is saved separately to `network-quality/throughput-YYYY-MM-DD.csv`; the existing upload includes it. A missing result is not a timeout.
 
+## Beryl internet usage
+
+All client devices use the Beryl's Wi-Fi. No client connects directly to the MTN router. The Beryl counts IPv4 and IPv6 packets it accepts through the `wan` device, including its own internet traffic and the active tests. Local network transfers, MTN gateway traffic on `192.168.0.0/24`, link-local and multicast traffic are excluded. These IP byte counts can differ from MTN's billing totals.
+
+[The counter service](router/internet-usage.init) loads an independent `inet internet_usage` nftables table. It does not change firewall decisions. Keep software and hardware flow offload disabled while measuring, and update the exclusions if the WAN link or local uplink prefixes change.
+
+Install the service as `/etc/init.d/internet-usage` and [the sampler](router/log-internet-usage) as `/usr/sbin/log-internet-usage`, both executable. Start and enable the service, then add this line to root's crontab:
+
+```cron
+*/5 * * * * /usr/sbin/log-internet-usage
+```
+
+Samples go to `network-quality/usage-YYYY-MM-DD.csv` on microSD and use the existing hourly upload. The dashboard shows download, upload, total and measured minutes by UTC day. It does not estimate missing intervals or traffic lost across a counter reset. MTN snapshots remain the billing reference.
+
 ## Collector
 
 The enabled OpenWrt service is `/etc/init.d/network-quality`. It starts `/usr/sbin/log-network-quality` at boot. Local copies: [collector](router/log-network-quality) and [init script](router/network-quality.init).

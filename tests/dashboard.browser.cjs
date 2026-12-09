@@ -12,6 +12,7 @@ function html(minutes) {
   const data = {collection_started_at: stamp(start), latest_sample_at: stamp(end), generated_at: stamp(end),
     history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https', cadence_seconds: i < 3 ? 60 : 300}))},
     throughput: [[end - 110, 'down', 'ok', 32], [end - 110, 'up', 'timeout', null]],
+    internet_usage: [[Math.floor(end / 1440) - 2, 2e9, 1e9, 45]],
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
     diagnostics: {invalid_rows: 0, unresolved_rows: 0, estimated_rows: 0, duplicates: 0}};
   const values = {payload: JSON.stringify(data), css: read('dashboard.css'), script: read('dashboard.js'), generated: stamp(end), latest: stamp(end)};
@@ -93,4 +94,13 @@ test('throughput shows speeds and timeouts only inside the selected range', asyn
   await page.locator('#from').fill(stamp(end - 60).slice(0, 16));
   assert.equal(await plots.locator('svg').count(), 0);
   assert.equal(await page.locator('#throughput-note').textContent(), 'No throughput results in this range.');
+});
+
+test('internet usage shows directional totals and coverage for selected dates', async t => {
+  const page = await dashboard(t);
+  const row = page.locator('#usage-body tr');
+  assert.equal(await row.count(), 0);
+  await page.getByRole('button', {name: '7d', exact: true}).click();
+  assert.deepEqual((await row.getByRole('cell').allTextContents()).slice(1),
+    ['2.00 GB', '1.00 GB', '3.00 GB', '45 / 1,440 min']);
 });

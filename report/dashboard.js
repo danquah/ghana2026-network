@@ -173,8 +173,22 @@
     $('coverage-value').textContent = value(n.coverage, 1, '%'); $('coverage-value').className = n.coverage !== null && n.coverage < 95 ? 'warning' : '';
     $('coverage-detail').textContent = `${n.paired.toLocaleString()} / ${n.expected.toLocaleString()} eligible minutes`;
     $('restart-value').textContent = n.restarts; $('restart-value').className = n.restarts ? 'warning' : '';
-    renderPower(); renderChart(); renderThroughput(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
+    renderPower(); renderChart(); renderThroughput(); renderUsage(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
     try { history.replaceState(null, '', '#' + new URLSearchParams({from: state.start, to: state.end, metric: state.metric, probes: [...state.selected].join(',')})); } catch (_) { /* srcdoc/file previews can disallow history changes */ }
+  }
+  function renderUsage() {
+    const days = (data.internet_usage ?? []).filter(([day]) =>
+      day >= Math.floor(state.start / 1440) && day <= Math.floor(state.end / 1440));
+    $('usage-empty').hidden = days.length > 0;
+    $('usage-table').hidden = !days.length;
+    const gb = bytes => bytes > 0 && bytes < 1e7 ? '<0.01 GB' : value(bytes / 1e9, 2, ' GB');
+    $('usage-body').replaceChildren(...days.reverse().map(([day, down, up, minutes]) => {
+      const row = document.createElement('tr');
+      for (const label of [date(day * 1440).toISOString().slice(0, 10), gb(down), gb(up), gb(down + up), `${minutes} / 1,440 min`]) {
+        row.insertCell().textContent = label;
+      }
+      return row;
+    }));
   }
   function renderThroughput() {
     const root = $('throughput-plots'), note = $('throughput-note');

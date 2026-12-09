@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+mount_dir=/mnt/mmcblk0p1
+header=utc,epoch,download_bytes,upload_bytes
+
+append() {
+    printf '%s\n' "$1" | dd of="$file" oflag=append conv=notrunc,fsync 2>/dev/null
+}
+
+main() {
+    [ -f /var/state/dnsmasqsec ] || return 0
+    cd "$mount_dir" || return 1
+    awk -v dir="$mount_dir" '
+        $1 == "/dev/mmcblk0p1" && $2 == dir && $4 ~ /^rw(,|$)/ { found = 1; exit }
+        END { exit !found }
+    ' /proc/mounts || return 1
+    mkdir -p network-quality && cd network-quality || return 1
+    exec 9> .internet-usage.lock
+    flock -n 9 || return 0
+
+    flowtables=$(nft list flowtables 9>&-) || return 1
+    if printf '%s\n' "$flowtables" | grep -q '^[[:space:]]*flowtable '; then
+        logger -t internet-usage 'flow offload can bypass usage counters; sample skipped'
+        return 0
+    fi
+    stamp=$(date -u '+%Y-%m-%dT%H:%M:00Z') || return 1
+    counters=$(nft list counters table inet internet_usage 9>&-) || return 1
+    row=$(printf '%s\n' "$counters" | awk '
+        $1 == "counter" { name = $2 }
+        $1 == "comment" && name == "download" { gsub(/"/, "", $2); epoch = $2 }
+        $1 == "packets" && $3 == "bytes" && $4 ~ /^[0-9]+$/ { bytes[name] = $4 }
+        END {
+            if (epoch !~ /^[a-f0-9-]+$/ || !("download" in bytes) || !("upload" in bytes)) exit 1
+            printf "%s,%s,%s\n", epoch, bytes["download"], bytes["upload"]
+        }
+    ') || return 1
+
+    file=usage-${stamp%%T*}.csv
+    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
+        sed '$d' "$file" > "$file.repair" && sync && mv -f "$file.repair" "$file" && sync || return 1
+    fi
+    if [ ! -s "$file" ]; then
+        append "$header" && sync || return 1
+    fi
+    append "$stamp,$row"
+}
+
+main || { logger -t internet-usage 'could not save usage counters'; exit 1; }

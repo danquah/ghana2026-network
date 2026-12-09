@@ -109,7 +109,7 @@ def load(data, now):
     samples, seen, heartbeats = [], set(), {}
     diagnostics = {'invalid_rows': 0, 'unresolved_rows': 0, 'estimated_rows': 0, 'duplicates': 0}
     for path in sorted((data / 'network-quality').glob('*.csv')):
-        if path.name.startswith('throughput-'):
+        if path.name.startswith(('throughput-', 'usage-')):
             continue
         text = complete_lines(path)
         reader = csv.DictReader(io.StringIO(text))
@@ -377,6 +377,40 @@ def load_throughput(data, now):
     return [[m, direction, *points[m, direction]] for m, direction in sorted(points)]
 
 
+def load_usage(data, now):
+    samples = {}
+    for path in sorted((data / 'network-quality').glob('usage-????-??-??.csv')):
+        reader = csv.reader(io.StringIO(complete_lines(path)))
+        if next(reader, None) != ['utc', 'epoch', 'download_bytes', 'upload_bytes']:
+            continue
+        for row in reader:
+            if len(row) != 4:
+                continue
+            stamp, epoch, down, up = row
+            time = timestamp(stamp)
+            if (not time or time > now or time.second or path.stem != f'usage-{time:%Y-%m-%d}'
+                    or not re.fullmatch(r'[a-f0-9-]{36}', epoch)
+                    or not all(re.fullmatch(r'[0-9]{1,20}', count) for count in (down, up))):
+                continue
+            samples[minute(time)] = (epoch, int(down), int(up))
+
+    totals = {}
+    previous = None
+    for end, (epoch, down, up) in sorted(samples.items()):
+        if previous is not None:
+            start, old_epoch, old_down, old_up = previous
+            day = start // 1440
+            # No estimates across resets, missing samples or an unobserved midnight.
+            if (epoch == old_epoch and down >= old_down and up >= old_up
+                    and end - start <= 5 and (end - 1) // 1440 == day):
+                total = totals.setdefault(day, [0, 0, 0])
+                total[0] += down - old_down
+                total[1] += up - old_up
+                total[2] += end - start
+        previous = end, epoch, down, up
+    return [[day, *values] for day, values in sorted(totals.items())]
+
+
 def generate(data, output, now):
     samples, boots, diagnostics, heartbeats = load(data, now)
     power_timeline = build_power_timeline(heartbeats, boots)
@@ -399,6 +433,7 @@ def generate(data, output, now):
                    diagnostics=diagnostics, windows=windows, history=build_history(samples),
                    power_timeline=power_timeline, analysis_notes=notes,
                    throughput=load_throughput(data, now),
+                   internet_usage=load_usage(data, now),
                    boots=dict(known_times=[iso(t) for t in sorted(t for t in boots.values() if t)],
                               baseline_at=iso(next(iter(boots.values()), None)),
                               restart_times=[marker['utc'] for marker in power_timeline['restart_markers']],

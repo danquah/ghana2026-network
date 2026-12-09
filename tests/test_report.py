@@ -173,6 +173,26 @@ class ReportTest(unittest.TestCase):
         ])
         self.assertEqual(payload['diagnostics']['invalid_rows'], 0)
 
+    def test_daily_usage_excludes_counter_resets_and_missing_intervals(self):
+        epoch = '00000000-0000-0000-0000-000000000001'
+        new_epoch = '00000000-0000-0000-0000-000000000002'
+        net = self.root / 'network-quality'
+        header = 'utc,epoch,download_bytes,upload_bytes\n'
+        (net / 'usage-2026-12-05.csv').write_text(
+            header + f'2026-12-05T23:55:00Z,{epoch},900,200\n')
+        (net / 'usage-2026-12-06.csv').write_text(
+            header + f'2026-12-06T00:00:00Z,{epoch},1000,220\n'
+            f'2026-12-06T00:05:00Z,{epoch},1200,260\n'
+            f'2026-12-06T00:10:00Z,{new_epoch},2000,400\n'
+            f'2026-12-06T00:20:00Z,{new_epoch},3000,600\n'
+            f'2026-12-06T00:25:00Z,{new_epoch},1,2\n'
+            f'2026-12-06T00:30:00Z,{new_epoch},51,12\n'
+            f'2026-12-06T00:35:00Z,{new_epoch},1000,900')
+        payload = r.generate(self.root, self.root / 'site', NOW)
+        day = r.minute(r.timestamp('2026-12-06T00:00:00Z')) // 1440
+        self.assertEqual(payload['internet_usage'], [[day - 1, 100, 20, 5], [day, 250, 50, 10]])
+        self.assertEqual(payload['diagnostics']['invalid_rows'], 0)
+
     def test_history_aggregates_multiple_checks_per_minute(self):
         self.write_rows([row(), row(time='2026-12-06T11:00:40Z', uptime='130', result='loss', received='2', latency='80')])
         samples, _, _, _ = r.load(self.root, NOW)

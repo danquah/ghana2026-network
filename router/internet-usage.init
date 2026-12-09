@@ -1,0 +1,43 @@
+#!/bin/sh /etc/rc.common
+START=18
+
+start() {
+    nft list table inet internet_usage >/dev/null 2>&1 && return 0
+    read -r epoch < /proc/sys/kernel/random/uuid || return 1
+    nft -f - <<EOF
+ table inet internet_usage {
+    counter download { comment "$epoch"; }
+    counter upload { }
+
+    chain from_wan {
+        ip saddr { 0.0.0.0/8, 169.254.0.0/16, 192.168.0.0/24 } return
+        ip daddr { 224.0.0.0/4, 255.255.255.255 } return
+        ip6 saddr { ::, fe80::/10 } return
+        ip6 daddr ff00::/8 return
+        counter name download
+    }
+    chain to_wan {
+        ip daddr { 0.0.0.0/8, 169.254.0.0/16, 192.168.0.0/24, 224.0.0.0/4, 255.255.255.255 } return
+        ip6 daddr { ::, fe80::/10, ff00::/8 } return
+        counter name upload
+    }
+    chain client_traffic {
+        type filter hook forward priority 10; policy accept;
+        iifname "wan" oifname != "wan" jump from_wan
+        oifname "wan" iifname != "wan" jump to_wan
+    }
+    chain router_rx {
+        type filter hook input priority 10; policy accept;
+        iifname "wan" jump from_wan
+    }
+    chain router_tx {
+        type filter hook output priority 10; policy accept;
+        oifname "wan" jump to_wan
+    }
+ }
+EOF
+}
+
+stop() {
+    nft delete table inet internet_usage
+}
