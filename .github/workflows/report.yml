@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'report/**'
+      - 'server/**'
       - 'tests/**'
       - '.github/workflows/report.yml'
 
@@ -39,7 +40,7 @@ jobs:
       - name: Test analysis, explorer, and publication boundaries
         run: |
           python -m unittest discover -s tests -v
-          node --test tests/dashboard.test.cjs
+          node --test tests/dashboard.test.cjs tests/throughput.test.cjs
       - name: Read latest telemetry (never push to this branch)
         uses: actions/checkout@v4
         with:

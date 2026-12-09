@@ -6,6 +6,7 @@ An interactive, client-side historical explorer built from the `telemetry` branc
 
 - **Time range:** 24h / 7d / 30d / all apply immediately, as do valid UTC start/end edits (no Apply step). Invalid/incomplete dates show an inline message without changing the last valid selection. The active preset and available-history limitation are explicit: if collection is shorter than a preset, several buttons can legitimately show the same data. Presets end at the latest observation, not wall-clock now. Previous-range and zoom-out buttons support investigation.
 - **Main chart:** latency, packet loss, or reachability/success. Toggle individual probes; choose automatic, 1m, 5m, 15m, or 1h aggregation. Automatic aggregation targets about 150 points; a 3,000-bin safety limit applies to explicit intervals on long ranges.
+- **Throughput:** separate hourly download and upload plots for the selected range. Points show Mbps; a cross marks a recorded failure. Blank periods have no result.
 - **Investigation:** hover for values, click to pin, drag a horizontal selection to zoom, double-click to reset. Arrow keys move the inspector; Enter pins; Escape dismisses it.
 - **Overview:** full-history context with a selected-range overlay. Drag to select a range; Enter shows all history. The overview signal is combined public packet loss.
 - **Power & router availability:** a router-heartbeat track and a separate mains track, using the same time range as the network charts. Green is a saved heartbeat minute, dotted green is estimated time, and gray is unknown. Hatched restart windows are overlays, not downtime. Click or keyboard-activate a segment/restart to focus its range. The latest heartbeat time stays visible; mains remains gray until an independent monitor supplies data.
@@ -36,6 +37,8 @@ reachable/OK checks, packets sent, packets received, median latency ms, worst st
 
 Probe indices refer to the included probe metadata. State codes are unknown / OK / degraded / no reply. A missing row is not a zero-valued measurement.
 
+The `throughput` array contains `[UTC minute since epoch, direction, result, Mbps]`. A recorded failure has `null` Mbps. There is no speed for a missed or interrupted attempt with no result. This series does not change reachability or heartbeat statistics.
+
 The `power_timeline` object adds run-length-compressed `router_intervals`, `restart_windows` overlays, UTC `restart_markers`, `mains_intervals`, `latest_heartbeat_at` with its estimated-time flag, and an `unplaced_heartbeat_count`. All intervals use inclusive `start_utc`, exclusive `end_utc`, `state`, and `evidence` as defined in [the timeline design](../power-outage-monitoring.md#downstream-data). Windows also identify whether their preceding heartbeat time was estimated. Boot IDs are used only during generation, never exported. There is no independent mains monitor input yet: `mains_monitor_available` is false and all mains intervals are unknown. The renderer recognizes future `mains_on`/`mains_off` evidence but does not infer either from router data.
 
 - **Windows:** end at the latest timestampable router observation or known boot, not the current time. The latest network sample is reported separately. A 24h range contains at most 1,440 UTC minute slots. Presets clip to collection start when there is less history; “All” also includes earlier boot records. Pre-installation time is excluded from coverage and monitoring-gap events. Both data time and build time remain visible.
@@ -43,6 +46,7 @@ The `power_timeline` object adds run-length-compressed `router_intervals`, `rest
 - **Coverage:** paired public-probe minutes divided by eligible minutes. Missing rows, probe execution errors, and pre-clock-sync HTTPS skips are unknown, not failed. Low coverage is surfaced in the analysis even if sampled reachability is 100%.
 - **Packet loss:** total lost packets divided by total sent packets. Partial loss remains reachable and is also counted as degradation. Top-line loss combines both public probes independently of chart visibility. Chart toggles affect the chart, not the top-line metrics or event classifications.
 - **Latency:** median/P95 across per-minute medians of recorded probe-average RTT (ICMP) or elapsed request duration (DNS/HTTPS). Not individual-packet quantiles. Request failures with durations are included. Chart latency bins take the median of those minute values; loss bins are weighted by sent packets. Empty/unanswered latency bins break the line.
+- **Throughput timing:** for a 2 MB download, measure from first response byte to completion. For a 2 MB upload, measure from connection setup completion to Bodil's receipt confirmation; this includes the confirmation delay. Both estimates are for single HTTPS transfers, not peak line speed.
 - **Events:** consecutive same-kind affected UTC minutes become an episode. Both public paths unanswered plus a responding gateway suggests upstream trouble; all three unanswered suggests local-link trouble; a missing gateway leaves the cause unclassified. Neither proves a power cut. A single target failing remains a path issue. DNS/HTTPS failures are separate. A missing-data event means no usable ICMP observations, not internet downtime. Counts are affected sampling minutes, not outage start/end measurements.
 - **Probe history:** block color shows the worst observed result, not a failure lasting the whole block. Stripes identify incomplete ping coverage. DNS/HTTPS normally run every five minutes and do not have a one-minute coverage expectation. Bodil and the website share a host; they are not independent providers.
 - **Router heartbeat:** any complete CSV row with valid boot/time metadata counts, even when every probe fails, a check is skipped, or network measurement fields cannot be imported. Group into UTC minutes, preferring logged over estimated times in the same minute. No row means unknown, including pre-installation periods. Delayed uploads regenerate those intervals. Green is not continuous uptime or mains availability, and no outage duration is computed.
@@ -50,7 +54,7 @@ The `power_timeline` object adds run-length-compressed `router_intervals`, `rest
 - **Boots:** deduplicate by boot ID before publishing dates. The first recorded boot is the baseline even if undated; only later known-time boots count as observed restarts. Unknown-time boots remain a count, not an invented date. No confirmed mains-outage count or power-off duration is calculated.
 - **Clock/data quality:** timestamp unsynced rows only if a matching known boot time allows boot-time-plus-uptime reconstruction. Disclose estimated, unresolvable, invalid, and duplicate rows. Import complete CSV lines only; validate schema, numeric fields, packet counts, results and timestamps. Flag telemetry over two hours behind at build time, and builds over six hours old in the browser.
 
-Sequential probes can cross UTC minute boundaries. This conservatively lowers paired coverage rather than manufacturing an outage. A future collector cycle ID would improve pairing. Client Wi-Fi reception, bandwidth, and actual mains power are not measured.
+Sequential probes can cross UTC minute boundaries. This conservatively lowers paired coverage rather than manufacturing an outage. A future collector cycle ID would improve pairing. Client Wi-Fi reception and actual mains power are not measured.
 
 ## Build and tests
 
@@ -61,7 +65,7 @@ git fetch origin telemetry
 data=$(mktemp -d)
 git archive origin/telemetry | tar -x -C "$data"
 python3 -m unittest discover -s tests -v
-node --test tests/dashboard.test.cjs
+node --test tests/dashboard.test.cjs tests/throughput.test.cjs
 python3 report/generate.py --data "$data" --output _site
 # Open _site/index.html directly; no server needed.
 ```
@@ -125,7 +129,7 @@ If retiring or moving the site, remove/repoint the DNS record rather than leavin
 
 ## Router improvements
 
-None is needed to use the current dashboard. The development environment cannot reach `192.168.10.1`; no live changes were deployed.
+None is needed to use the current dashboard. See the [throughput pilot](../network-quality-monitoring.md#throughput-pilot) for the optional active tests.
 
 1. **Cycle ID and start/end uptime per probe.** A boot ID plus scheduled tick would pair sequential probes across UTC minute boundaries and expose delayed collection. Continue omitting cycle identifiers from the generated site; version the CSV schema and preserve existing imports.
 2. **One-minute router-health heartbeat**, separate from probes: uptime, clock state, actual WAN device, carrier/link, default route presence, RX/TX/error/drop counters, available memory/load, and microSD mount/free-space state. Discover the device with `ubus call network.interface.wan status` after confirming routing roles. No client MACs, SSIDs, external addresses, credentials or packet payloads are needed. Reuse microSD-only writes, locks, fsync, complete-line uploads and strict timeouts. This would add useful WAN/link and router-health series to the dashboard. It still cannot log while off or with broken storage; check write and CPU overhead first.

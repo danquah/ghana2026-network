@@ -12,7 +12,45 @@ The Beryl collects network quality data through **10 March 2027 inclusive** (Gha
 | 5 minutes | `danquah.dk` via the Beryl's configured resolver | DNS result and elapsed time. |
 | 5 minutes | `https://danquah.dk/` | HTTPS `HEAD` result, status code, and elapsed time. Certificate checks stay enabled. |
 
-Use three pings per target and time limits on all probes. Bodil also hosts `danquah.dk`, so those two probes do not represent independent providers. Google is the second public path. No server changes or SSH access to Bodil are needed.
+Use three pings per target and time limits on all probes. Bodil also hosts `danquah.dk`, so those two probes do not represent independent providers. Google is the second public path. These probes need no server changes.
+
+## Mobile data cost
+
+The MTN bundle costs GHS 838 for 576.75 GB (about GHS 1.45 per GB).
+
+### MTN balance snapshots
+
+| Date (2026) | Main balance (GB) | Bonus balance (GB) | Bonus valid until |
+| --- | ---: | ---: | --- |
+| 26 Nov | 957.92 | 288.38 | 10 Dec 2026 |
+| 2 Dec | 957.92 | 153.51 | 10 Dec 2026 |
+
+The bonus balance fell by 134.87 GB (about 24 GB/day). The main balance did not change. Record top-ups and expiry separately; a balance drop at expiry is not usage.
+
+## Throughput pilot
+
+At `:10` UTC each hour, the Beryl downloads **2 MB** from Bodil, waits three seconds, then uploads **2 MB**. Each transfer has a 20-second timeout. There are no retries or catch-up tests. The probe stops after **8 March 2027 UTC**. The existing checks and their schedule are unchanged.
+At less than about 0.8 Mbps, a 2 MB transfer cannot finish within 20 seconds. A timeout is not a speed measurement.
+
+The payload budget is **96 MB/day**, or **2.016 GB (GHS 2.93)** for a three-week pilot, before overhead. At 90 days it is **8.64 GB (GHS 12.55)** before overhead. These are estimates at the paid bundle rate, not carrier billing caps.
+
+### Review after three weeks
+
+**Review on 30 December 2026**, three weeks after the first pair. Compare download and upload by UTC hour, split by weekday/weekend. Count complete, timed-out, failed and missing tests separately. Compare low speeds with the latency/loss charts and known slow periods. Keep hourly tests if they show repeatable slow periods that the old probes missed. Use fewer tests if only broad patterns matter; turn off the cron entry if the results do not add useful evidence.
+
+### Enable and verify
+
+1. On Bodil, copy [the Compose file](server/compose.yml) and [the endpoint](server/throughput.mjs) into a private `network-throughput` directory. Set `THROUGHPUT_TOKEN` to 32 random bytes in hex in its `.env` file (mode `0600`). Run `docker compose up -d` there. Traefik serves only the two test paths on `https://danquah.dk`, with a 2 MB request limit. The container publishes no host port.
+2. On the Beryl, verify UTC cron time, working HTTPS validation, and read-write microSD. Install [the probe](router/log-throughput) as executable `/usr/sbin/log-throughput`. Put `Authorization: Bearer ` followed by the same token in `/root/.throughput-headers` (mode `0600`). Do not commit either credential file.
+3. Verify one pair with the command below, adding `--now`. It counts against the same UTC hourly limit. Then add this line to root's crontab without replacing the existing entries:
+
+   ```cron
+   10 * * * * /usr/sbin/log-throughput https://danquah.dk/network-throughput /root/.throughput-headers
+   ```
+
+4. Check `logread -e network-throughput` and the current `throughput-YYYY-MM-DD.csv` after the first slot. Confirm both directions reach the dashboard after the next hourly export and Pages build. To pause, remove only the new cron entry.
+
+The probe reserves the hourly slot on microSD before sending data. A restart in that hour cannot repeat the test. Each finished direction is saved separately to `network-quality/throughput-YYYY-MM-DD.csv`; the existing upload includes it. A missing result is not a timeout.
 
 ## Collector
 
@@ -34,7 +72,7 @@ ssh -a root@192.168.10.1 '
 - Store one file per UTC day under `/mnt/mmcblk0p1/network-quality/`. Before clock sync, store rows in a separate file named by boot ID. Leave the UTC field blank and keep uptime. Use the [boot history](power-outage-monitoring.md) to estimate the UTC time later if that boot obtains a valid timestamp. Do not count TLS failures before clock sync as network failures.
 - Import only complete rows. After a restart, discard a partial final row before appending to that file so a cut does not corrupt the next sample.
 
-Use the same header in each file:
+The ICMP, DNS, and HTTPS checks use this header:
 
 ```csv
 utc,boot_id,uptime_s,probe,target,address,result,sent,received,rtt_avg_ms,duration_ms,http_status
@@ -68,4 +106,4 @@ Do not push to `telemetry` from another clone. Export the remaining data after 1
   The newest file in a direct backup can end with a partial row. Keep only complete rows on import.
 
 - Plot failure rate, packet loss, and median and 95th-percentile latency by weekday and hour. Report sample coverage and mark gaps. Compare the two public ping targets and use the boot log to identify restarts during gaps.
-- These probes measure the Beryl's connection, not Wi-Fi reception or download speed. Add a capped throughput test only if the logs do not explain slow downloads.
+- The active tests measure the router's path to Bodil, not client Wi-Fi or peak line speed.

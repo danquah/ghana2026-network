@@ -109,6 +109,8 @@ def load(data, now):
     samples, seen, heartbeats = [], set(), {}
     diagnostics = {'invalid_rows': 0, 'unresolved_rows': 0, 'estimated_rows': 0, 'duplicates': 0}
     for path in sorted((data / 'network-quality').glob('*.csv')):
+        if path.name.startswith('throughput-'):
+            continue
         text = complete_lines(path)
         reader = csv.DictReader(io.StringIO(text))
         if reader.fieldnames != HEADER.split(','):
@@ -347,6 +349,34 @@ def build_power_timeline(heartbeats, boots):
     return result
 
 
+def load_throughput(data, now):
+    points = {}
+    results = {'ok', 'timeout', 'size_limit', 'response_error', 'request_error'}
+    for path in sorted((data / 'network-quality').glob('throughput-????-??-??.csv')):
+        reader = csv.DictReader(io.StringIO(complete_lines(path)))
+        if reader.fieldnames != ['utc', 'direction', 'result', 'bytes', 'duration_ms']:
+            continue
+        for row in reader:
+            time = timestamp(row['utc'])
+            direction, result = row['direction'], row['result']
+            if (None in row or None in row.values() or not time or time > now
+                    or time.second != 0 or time.microsecond != 0
+                    or path.stem != f'throughput-{time:%Y-%m-%d}'
+                    or direction not in ('down', 'up') or result not in results):
+                continue
+            mbps = None
+            if result == 'ok':
+                try:
+                    duration = number(row['duration_ms'])
+                except ValueError:
+                    continue
+                if row['bytes'] != '2000000' or not duration or not .001 <= duration <= 20000:
+                    continue
+                mbps = round(16000 / duration, 4)
+            points.setdefault((minute(time), direction), (result, mbps))
+    return [[m, direction, *points[m, direction]] for m, direction in sorted(points)]
+
+
 def generate(data, output, now):
     samples, boots, diagnostics, heartbeats = load(data, now)
     power_timeline = build_power_timeline(heartbeats, boots)
@@ -368,6 +398,7 @@ def generate(data, output, now):
                    collection_started_at=iso(samples[0].time) if samples else None,
                    diagnostics=diagnostics, windows=windows, history=build_history(samples),
                    power_timeline=power_timeline, analysis_notes=notes,
+                   throughput=load_throughput(data, now),
                    boots=dict(known_times=[iso(t) for t in sorted(t for t in boots.values() if t)],
                               baseline_at=iso(next(iter(boots.values()), None)),
                               restart_times=[marker['utc'] for marker in power_timeline['restart_markers']],
@@ -377,7 +408,7 @@ def generate(data, output, now):
                                 'Reachability uses paired minute buckets, not continuous uptime.',
                                 'The website and Bodil share a host; ICMP can be filtered or deprioritized.',
                                 'Latency percentiles in the explorer are across minute-level medians.',
-                                'The router does not measure client Wi-Fi quality or throughput.'])
+                                'Short transfers measure the path to Bodil, not peak line speed or client Wi-Fi.'])
     template = Path(__file__).with_name('template.html').read_text()
     values = dict(payload=json.dumps(payload, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c'),
                   css=Path(__file__).with_name('dashboard.css').read_text(),

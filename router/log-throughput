@@ -1,0 +1,90 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+mount_dir=/mnt/mmcblk0p1
+bytes=2000000
+header=utc,direction,result,bytes,duration_ms
+
+append() {
+    printf '%s\n' "$1" | dd of="$file" oflag=append conv=notrunc,fsync 2>/dev/null
+}
+
+probe() {
+    direction=$1
+    cap=$2
+    shift 2
+    # Stop reading at the cap even when an old curl cannot bound a chunked response.
+    stats=$(
+        {
+            curl -q -4 -s --noproxy '*' --proto '=https' --header "@$headers" \
+                --connect-timeout 4 --max-time 20 --max-filesize "$cap" \
+                --write-out '%{stderr}%{exitcode} %{http_code} %{size_download} %{size_upload} %{time_total} %{time_starttransfer} %{time_pretransfer}\n' \
+                "$@" 2>&3 9>&- | head -c "$cap" > /dev/null
+        } 3>&1
+    )
+    read -r rc status down up total first ready <<EOF
+$stats
+EOF
+    case "$direction" in
+        down) transferred=$down; start=$first; expected=200 ;;
+        up) transferred=$up; start=$ready; expected=204 ;;
+    esac
+    elapsed=$(awk -v end="$total" -v start="$start" 'BEGIN {
+        if (start > 0 && end > start) printf "%.3f", (end - start) * 1000
+    }')
+    case "$rc:$status:$transferred:$elapsed" in
+        0:"$expected":"$bytes":?*) result=ok ;;
+        0:*) result=response_error ;;
+        28:*) result=timeout ;;
+        23:*|63:*) result=size_limit ;;
+        *) result=request_error ;;
+    esac
+    append "$slot,$direction,$result,$transferred,$elapsed"
+}
+
+main() {
+    [ -f /var/state/dnsmasqsec ] || return 0
+    stamp=$(date -u '+%Y-%m-%dT%H:%M:00Z %Y%m%d') || return 1
+    slot=${stamp% *}
+    if [ "${3-}" != --now ]; then
+        case "$slot" in *T??:10:00Z) ;; *) return 0 ;; esac
+    fi
+    day=${slot%%T*}
+    [ "${stamp#* }" -le 20270308 ] || return 0
+    base=${1%/}
+    headers=$2
+    [ -s "$headers" ] || return 1
+
+    cd "$mount_dir" || return 1
+    awk -v dir="$mount_dir" '
+        $1 == "/dev/mmcblk0p1" && $2 == dir && $4 ~ /^rw(,|$)/ { found = 1; exit }
+        END { exit !found }
+    ' /proc/mounts || return 1
+    mkdir -p network-quality && cd network-quality || return 1
+    exec 9> .throughput.lock
+    flock -n 9 || return 0
+
+    file=throughput-$day.csv
+    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
+        sed '$d' "$file" > "$file.repair" && sync && mv -f "$file.repair" "$file" && sync || return 1
+    fi
+    if [ -s "$file" ]; then
+        if grep -q "^${slot%:*:*}:" "$file"; then return 0; else [ "$?" -eq 1 ] || return 1; fi
+    else
+        append "$header" && sync || return 1
+    fi
+
+    payload=$(mktemp /tmp/throughput.XXXXXX) || return 1
+    trap 'rm -f "$payload"' EXIT
+    trap 'exit 1' HUP INT TERM
+    dd if=/dev/zero of="$payload" bs=20000 count=100 2>/dev/null || return 1
+
+    # Reserve the hour before spending data, even if power fails mid-transfer.
+    append "$slot,,started,," || return 1
+    probe down "$bytes" "$base/download" || return 1
+    sleep 3
+    probe up 1024 --header 'Expect:' --upload-file "$payload" "$base/upload"
+}
+
+main "$@" || { logger -t network-throughput 'probe did not run or could not save results'; exit 1; }

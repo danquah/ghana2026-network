@@ -122,8 +122,9 @@
   const $ = id => document.getElementById(id);
   const indexed = indexData(data), meta = data.history.probes;
   const colors = ['var(--chart-3)', 'var(--chart-1)', 'var(--chart-2)', 'var(--chart-4)', 'var(--chart-5)'];
-  const latest = Math.floor(Date.parse(data.power_timeline?.latest_observation_at || data.latest_sample_at || data.boots.known_times.at(-1) || data.generated_at) / 60000);
-  const firstNetwork = data.collection_started_at ? Math.floor(Date.parse(data.collection_started_at) / 60000) : latest;
+  const transfers = data.throughput ?? [];
+  const latest = Math.max(transfers.at(-1)?.[0] ?? -Infinity, Math.floor(Date.parse(data.power_timeline?.latest_observation_at || data.latest_sample_at || data.boots.known_times.at(-1) || data.generated_at) / 60000));
+  const firstNetwork = Math.min(transfers[0]?.[0] ?? Infinity, data.collection_started_at ? Math.floor(Date.parse(data.collection_started_at) / 60000) : latest);
   const allStart = Math.min(firstNetwork, ...data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000)), data.power_timeline?.start_utc ? Math.floor(Date.parse(data.power_timeline.start_utc) / 60000) : firstNetwork);
   const state = {start: Math.max(firstNetwork, latest - 1439), end: latest, metric: 'latency', selected: new Set([1, 2]), resolution: 0, preset: '24', past: [], filter: 'all', search: '', limit: 30, sort: 'id', descending: false};
   let current, series = [], step = 1, cursor = -1, pinned = false;
@@ -172,8 +173,45 @@
     $('coverage-value').textContent = value(n.coverage, 1, '%'); $('coverage-value').className = n.coverage !== null && n.coverage < 95 ? 'warning' : '';
     $('coverage-detail').textContent = `${n.paired.toLocaleString()} / ${n.expected.toLocaleString()} eligible minutes`;
     $('restart-value').textContent = n.restarts; $('restart-value').className = n.restarts ? 'warning' : '';
-    renderPower(); renderChart(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
+    renderPower(); renderChart(); renderThroughput(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
     try { history.replaceState(null, '', '#' + new URLSearchParams({from: state.start, to: state.end, metric: state.metric, probes: [...state.selected].join(',')})); } catch (_) { /* srcdoc/file previews can disallow history changes */ }
+  }
+  function renderThroughput() {
+    const root = $('throughput-plots'), note = $('throughput-note');
+    root.replaceChildren();
+    const rows = transfers.filter(([minute]) => minute >= state.start && minute <= state.end);
+    if (!rows.length) {
+      note.textContent = 'No throughput results in this range.';
+      return;
+    }
+    note.textContent = 'Points show completed transfers; × marks a failed attempt. Blank periods have no result. Scales differ by direction.';
+    const viewWidth = Math.max(300, Math.round(root.clientWidth));
+    const px = m => 48 + (m - state.start + .5) / span() * (viewWidth - 62);
+    for (const [key, name, color] of [['down', 'Download', 'var(--chart-1)'], ['up', 'Upload', 'var(--chart-2)']]) {
+      const samples = rows.filter(row => row[1] === key);
+      const success = samples.filter(row => row[2] === 'ok').length;
+      const timeout = samples.filter(row => row[2] === 'timeout').length;
+      const max = Math.ceil(samples.reduce((high, row) => Math.max(high, row[3] ?? 0), 0)) || 1;
+      const title = `${name} (Mbps): ${success} complete · ${timeout} timed out · ${samples.length - success - timeout} other failures`;
+      const svg = svgAdd(root, 'svg', {viewBox: `0 0 ${viewWidth} 112`, role: 'img', 'aria-label': title});
+      svgAdd(svg, 'text', {x: 14, y: 13}, title);
+      for (const [y, label] of [[26, String(max)], [70, '0']]) {
+        svgAdd(svg, 'line', {x1: 48, x2: viewWidth - 14, y1: y, y2: y, stroke: 'var(--border)'});
+        svgAdd(svg, 'text', {x: 44, y: y + 3, 'text-anchor': 'end'}, label);
+      }
+      for (const [minute, , result, mbps] of samples) {
+        const xpos = px(minute);
+        const mark = result === 'ok'
+          ? svgAdd(svg, 'circle', {cx: xpos, cy: 70 - mbps / max * 44, r: 2.6, fill: color})
+          : svgAdd(svg, 'text', {x: xpos, y: 85, 'text-anchor': 'middle'}, '×');
+        const detail = result === 'ok' ? `${value(mbps, 2)} Mbps` : result.replaceAll('_', ' ');
+        svgAdd(mark, 'title', {}, `${dateLabel(minute)} UTC · ${detail}`);
+      }
+      for (const [minute, anchor] of [[state.start, 'start'], [state.end, 'end']]) {
+        if (anchor === 'end' && state.start === state.end) continue;
+        svgAdd(svg, 'text', {x: px(minute), y: 103, 'text-anchor': anchor}, `${dateLabel(minute)} UTC`);
+      }
+    }
   }
   function renderPower() {
     const root = $('power-timeline'), p = powerInRange(data, state.start, state.end);
@@ -462,7 +500,10 @@
   $('overview').addEventListener('keydown', e => { if (e.key === 'Enter') range(allStart, latest, true, 'all'); });
   bindBrush($('plot')); bindBrush($('overview'), true);
   let resizeTimer;
-  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderPower, 100); });
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { renderPower(); renderThroughput(); }, 100);
+  });
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.has('from') && hash.has('to')) {
     const start = Number(hash.get('from')), end = Number(hash.get('to'));

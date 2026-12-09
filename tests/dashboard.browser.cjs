@@ -11,6 +11,7 @@ function html(minutes) {
   const points = [start, end - 60, end].flatMap(t => [0, 1, 2].map(p => [t, p, 1, 1, 1, 3, 3, 40, 1]));
   const data = {collection_started_at: stamp(start), latest_sample_at: stamp(end), generated_at: stamp(end),
     history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https', cadence_seconds: i < 3 ? 60 : 300}))},
+    throughput: [[end - 110, 'down', 'ok', 32], [end - 110, 'up', 'timeout', null]],
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
     diagnostics: {invalid_rows: 0, unresolved_rows: 0, estimated_rows: 0, duplicates: 0}};
   const values = {payload: JSON.stringify(data), css: read('dashboard.css'), script: read('dashboard.js'), generated: stamp(end), latest: stamp(end)};
@@ -82,4 +83,14 @@ test('short-history presets explain identical ranges, including on mobile', asyn
   assert.equal(+(await selected(page)).to, end - 30);
   await page.getByRole('button', {name: 'All', exact: true}).click();
   assert.equal(await page.locator('#range-context').textContent(), 'All available history');
+});
+
+test('throughput shows speeds and timeouts only inside the selected range', async t => {
+  const page = await dashboard(t, 600, 390);
+  const plots = page.locator('#throughput-plots');
+  assert.match(await plots.locator('circle title').textContent(), /32\.00 Mbps/);
+  assert.match(await plots.getByRole('img', {name: /Upload/}).getAttribute('aria-label'), /1 timed out/);
+  await page.locator('#from').fill(stamp(end - 60).slice(0, 16));
+  assert.equal(await plots.locator('svg').count(), 0);
+  assert.equal(await page.locator('#throughput-note').textContent(), 'No throughput results in this range.');
 });

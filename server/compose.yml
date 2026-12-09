@@ -1,0 +1,29 @@
+services:
+  throughput:
+    image: node:24-alpine
+    user: node
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    entrypoint: [node, /app/throughput.mjs]
+    env_file: [.env]
+    environment:
+      THROUGHPUT_HOST: 0.0.0.0
+    volumes:
+      - ./throughput.mjs:/app/throughput.mjs:ro
+    networks: [ingress]
+    labels:
+      traefik.enable: 'true'
+      traefik.docker.network: ingress
+      traefik.http.routers.ghana-throughput.rule: 'Host(`danquah.dk`) && (Path(`/network-throughput/download`) || Path(`/network-throughput/upload`))'
+      traefik.http.routers.ghana-throughput.priority: '1000'
+      traefik.http.routers.ghana-throughput.entrypoints: websecure
+      traefik.http.routers.ghana-throughput.tls: 'true'
+      traefik.http.routers.ghana-throughput.tls.certresolver: certificateResolver
+      traefik.http.routers.ghana-throughput.middlewares: ghana-throughput-limit
+      traefik.http.middlewares.ghana-throughput-limit.buffering.maxRequestBodyBytes: '2000000'
+      traefik.http.services.ghana-throughput.loadbalancer.server.port: '9876'
+
+networks:
+  ingress:
+    external: true

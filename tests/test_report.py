@@ -152,6 +152,27 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn('FIELD NOTES', html)
         self.assertNotIn('Every check leaves a trace', html)
 
+    def test_throughput_keeps_directions_and_failures_separate(self):
+        self.write_rows(self.paired())
+        path = self.root / 'network-quality/throughput-2026-12-06.csv'
+        path.write_text(
+            'utc,direction,result,bytes,duration_ms\n'
+            '2026-12-06T09:10:00Z,,started,,\n'
+            '2026-12-06T09:10:00Z,down,ok,2000000,500\n'
+            '2026-12-06T09:10:00Z,up,ok,2000000,4000\n'
+            '2026-12-06T10:10:00Z,down,timeout,1340,20000\n'
+            '2026-12-06T10:10:00Z,up,ok,2000000,nan\n'
+            '2026-12-06T11:10:00Z,up,ok,2000000,2000'
+        )
+        payload = r.generate(self.root, self.root / 'explorer', NOW)
+        first = r.minute(r.timestamp('2026-12-06T09:10:00Z'))
+        self.assertEqual(payload['throughput'], [
+            [first, 'down', 'ok', 32],
+            [first, 'up', 'ok', 4],
+            [first + 60, 'down', 'timeout', None],
+        ])
+        self.assertEqual(payload['diagnostics']['invalid_rows'], 0)
+
     def test_history_aggregates_multiple_checks_per_minute(self):
         self.write_rows([row(), row(time='2026-12-06T11:00:40Z', uptime='130', result='loss', received='2', latency='80')])
         samples, _, _, _ = r.load(self.root, NOW)
