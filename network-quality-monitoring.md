@@ -4,13 +4,13 @@ The Beryl collects network quality data through **10 March 2027 inclusive** (Gha
 
 ## Probes
 
-| Interval | Target | Record |
-| --- | --- | --- |
-| 1 minute | MTN gateway `192.168.0.1` | ICMP loss and round-trip time. The Beryl reaches the internet through this gateway on `wan`. |
-| 1 minute | Google `8.8.8.8` | ICMP loss and round-trip time. |
-| 1 minute | Hetzner `bodil.flab.dk` | ICMP loss and round-trip time to `195.201.171.166`. The collector uses the IP so a DNS failure cannot mask reachability. Update the collector if the server address changes. |
-| 5 minutes | `danquah.dk` via the Beryl's configured resolver | DNS result and elapsed time. |
-| 5 minutes | `https://danquah.dk/` | HTTPS `HEAD` result, status code, and elapsed time. Certificate checks stay enabled. |
+| Interval  | Target                                           | Record                                                                                                                                                                       |
+| --------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 minute  | MTN gateway `192.168.0.1`                        | ICMP loss and round-trip time. The Beryl reaches the internet through this gateway on `wan`.                                                                                 |
+| 1 minute  | Google `8.8.8.8`                                 | ICMP loss and round-trip time.                                                                                                                                               |
+| 1 minute  | Hetzner `bodil.flab.dk`                          | ICMP loss and round-trip time to `195.201.171.166`. The collector uses the IP so a DNS failure cannot mask reachability. Update the collector if the server address changes. |
+| 5 minutes | `danquah.dk` via the Beryl's configured resolver | DNS result and elapsed time.                                                                                                                                                 |
+| 5 minutes | `https://danquah.dk/`                            | HTTPS `HEAD` result, status code, and elapsed time. Certificate checks stay enabled.                                                                                         |
 
 Use three pings per target and time limits on all probes. Bodil also hosts `danquah.dk`, so those two probes do not represent independent providers. Google is the second public path. These probes need no server changes.
 
@@ -21,11 +21,23 @@ The MTN bundle costs GHS 838 for 576.75 GB (about GHS 1.45 per GB).
 ### MTN balance snapshots
 
 | Date (2026) | Main balance (GB) | Bonus balance (GB) | Bonus valid until |
-| --- | ---: | ---: | --- |
-| 26 Nov | 957.92 | 288.38 | 10 Dec 2026 |
-| 2 Dec | 957.92 | 153.51 | 10 Dec 2026 |
+| ----------- | ----------------: | -----------------: | ----------------- |
+| 26 Nov      | 957.92            | 288.38             | 10 Dec 2026       |
+| 2 Dec       | 957.92            | 153.51             | 10 Dec 2026       |
+| 9 Dec       | 957.92            | 43.96              | 10 Dec 2026       |
 
-The bonus balance fell by 134.87 GB (about 24 GB/day). The main balance did not change. Record top-ups and expiry separately; a balance drop at expiry is not usage.
+The bonus balance fell by 134.87 GB from 26 Nov to 2 Dec, then by 109.55 GB from 2 to 9 Dec. The main balance did not change. Record top-ups and expiry separately; a balance drop at expiry is not usage.
+
+### Estimated daily usage
+
+```mermaid
+xychart-beta
+    x-axis ["26 Nov–2 Dec", "2–9 Dec"]
+    y-axis "GB/day" 0 --> 30
+    bar [22.5, 15.7]
+```
+
+Each bar divides the balance drop by the number of calendar days between snapshots. It is not a daily reading. Omit intervals where a top-up or bonus expiry hides how much data was used.
 
 ## Throughput pilot
 
