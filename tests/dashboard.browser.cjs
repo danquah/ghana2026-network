@@ -9,6 +9,9 @@ const end = 29942400, stamp = m => new Date(m * 60000).toISOString();
 function html(minutes) {
   const start = end - minutes + 1;
   const points = [start, end - 60, end].flatMap(t => [0, 1, 2].map(p => [t, p, 1, 1, 1, 3, 3, 40, 1]));
+  for (let t = end - 290; t <= end - 288 && t >= start; t++) {
+    points.push([t, 0, 1, 1, 1, 3, 3, 40, 1], ...[1, 2].map(p => [t, p, 1, 1, 0, 3, 0, null, 3]));
+  }
   const data = {collection_started_at: stamp(start), latest_sample_at: stamp(end), generated_at: stamp(end),
     history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https', cadence_seconds: i < 3 ? 60 : 300}))},
     throughput: [[end - 410, 'down', 'ok', 8], [end - 350, 'down', 'ok', 12],
@@ -91,21 +94,89 @@ test('short-history presets explain identical ranges, including on mobile', asyn
 
 test('throughput shades successful hours without painting over gaps or timeouts', async t => {
   const page = await dashboard(t, 600, 390);
-  const plots = page.locator('#throughput-plots');
-  assert.match(await plots.locator('circle title').last().textContent(), /32\.00 Mbps/);
-  assert.match(await plots.getByRole('img', {name: /Upload/}).getAttribute('aria-label'), /1 timed out/);
-  const download = plots.getByRole('img', {name: /Download/});
+  const download = page.locator('#download'), upload = page.locator('#upload');
+  assert.match(await download.locator('circle title').last().textContent(), /32\.00 Mbps/);
+  assert.match(await upload.getAttribute('aria-label'), /1 timed out/);
+  assert.equal((await download.boundingBox()).height, (await page.locator('#plot').boundingBox()).height);
+  assert.equal((await upload.boundingBox()).height, (await page.locator('#plot').boundingBox()).height);
   const painted = await download.evaluate(svg => {
     const points = [...svg.querySelectorAll('circle')].map(mark => mark.cx.baseVal.value);
-    const shapes = [...svg.querySelectorAll('path, rect')];
-    const filled = x => shapes.some(shape => shape.isPointInFill(new DOMPoint(x, 68)));
+    const shapes = [...svg.querySelectorAll('g path, g rect')];
+    const y = Math.max(...shapes.map(shape => shape.getBBox().y + shape.getBBox().height)) - 2;
+    const filled = x => shapes.some(shape => shape.isPointInFill(new DOMPoint(x, y)));
     return [filled((points[0] + points[1]) / 2), filled((points[1] + points[2]) / 2),
       filled((points[2] + points[3]) / 2), filled(points[3])];
   });
   assert.deepEqual(painted, [true, false, false, true]);
+  const bandMinutes = await download.evaluate(svg => {
+    const toOffset = x => (x - 48) * 600 / (svg.viewBox.baseVal.width - 60);
+    const at = (selector, minute) => [...svg.querySelectorAll(selector)].some(r => {
+      const from = toOffset(r.x.baseVal.value);
+      return from <= minute && minute < from + toOffset(r.width.baseVal.value + 48);
+    });
+    return [at('.outage-band', 310), at('.outage-band', 429), at('.missing-band', 310), at('.missing-band', 429)];
+  });
+  assert.deepEqual(bandMinutes, [true, false, true, false], 'unanswered probes, missing tests, and failed tests are distinct');
   await page.locator('#from').fill(stamp(end - 60).slice(0, 16));
-  assert.equal(await plots.locator('svg').count(), 0);
-  assert.equal(await page.locator('#throughput-note').textContent(), 'No throughput results in this range.');
+  assert.match(await download.getAttribute('aria-label'), /0 complete/);
+  assert.equal(await download.locator('circle').count(), 0);
+  const box = await download.boundingBox();
+  await download.hover({position: {x: box.width / 2, y: 50}});
+  assert.match(await page.locator('#tooltip').textContent(), /No test result this hour/);
+});
+
+test('chart cursors share one minute, pin across scrolling, and show local details', async t => {
+  const page = await dashboard(t, 600);
+  const download = page.locator('#download'), plot = page.locator('#plot'), upload = page.locator('#upload');
+  const tip = page.locator('#tooltip'), title = tip.locator('.tooltip-title');
+  const visibleLines = page.locator('.crosshair[visibility="visible"]');
+  const x = locator => locator.locator('.crosshair').getAttribute('x1');
+  const sampleX = await download.locator('circle').last().getAttribute('cx');
+  const hit = {x: Math.round(+sampleX), y: 100};
+  await download.hover({position: hit});
+  assert.match(await tip.textContent(), /Download32\.00 Mbps/);
+  assert.equal(await visibleLines.count(), 5);
+  assert.equal(await x(download), await x(plot));
+  const minute = await title.textContent(), position = await x(plot);
+  await download.click({position: hit});
+  assert.equal(await title.textContent(), `${minute} · pinned`);
+  await page.getByRole('heading', {name: 'Internet data usage'}).hover();
+  assert.equal(await tip.isVisible(), false);
+  assert.equal(await visibleLines.count(), 5);
+  await upload.hover({position: {x: 100, y: 100}});
+  assert.equal(await title.textContent(), `${minute} · pinned`);
+  assert.match(await tip.textContent(), /UploadTimed out/);
+  assert.equal(await x(upload), position);
+  await page.locator('#power-timeline').hover({position: {x: 100, y: 40}});
+  assert.match(await tip.textContent(), /Mains powerNot measured/);
+  assert.equal(await title.textContent(), `${minute} · pinned`);
+  await plot.hover({position: {x: 100, y: 100}});
+  assert.match(await tip.textContent(), /Google/);
+  assert.equal(await title.textContent(), `${minute} · pinned`);
+  await plot.click({position: {x: 100, y: 100}});
+  assert.notEqual(await title.textContent(), `${minute} · pinned`);
+  assert.notEqual(await x(plot), position);
+  await page.getByRole('heading', {name: 'Latency'}).hover();
+  assert.equal(await visibleLines.count(), 0);
+  assert.equal(await tip.isVisible(), false);
+  await plot.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.crosshair[data-pinned]').count(), 5);
+  await page.keyboard.press('Escape');
+  assert.equal(await visibleLines.count(), 0);
+  await plot.scrollIntoViewIfNeeded();
+  const box = await plot.boundingBox();
+  await page.mouse.move(box.x + 150, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 400, box.y + 80);
+  await page.mouse.up();
+  const range = await selected(page);
+  assert.ok(+range.to - +range.from < 599);
+  assert.equal(await page.locator('.crosshair[data-pinned]').count(), 0);
+  await plot.dblclick({position: {x: 150, y: 80}});
+  assert.equal(+(await selected(page)).to, end);
+  assert.equal(+(await selected(page)).from, end - 599 - 1440);
 });
 
 test('internet usage shows directional totals and coverage for selected dates', async t => {

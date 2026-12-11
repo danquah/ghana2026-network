@@ -127,9 +127,12 @@
   const firstNetwork = Math.min(transfers[0]?.[0] ?? Infinity, data.collection_started_at ? Math.floor(Date.parse(data.collection_started_at) / 60000) : latest);
   const allStart = Math.min(firstNetwork, ...data.boots.known_times.map(t => Math.floor(Date.parse(t) / 60000)), data.power_timeline?.start_utc ? Math.floor(Date.parse(data.power_timeline.start_utc) / 60000) : firstNetwork);
   const state = {start: Math.max(firstNetwork, latest - 1439), end: latest, metric: 'latency', selected: new Set([1, 2]), resolution: 0, preset: '24', past: [], filter: 'all', search: '', limit: 30, sort: 'id', descending: false};
-  let current, series = [], step = 1, cursor = -1, pinned = false;
-  const plot = {w: 920, h: 280, left: 48, right: 12, top: 16, bottom: 32};
-  const width = plot.w - plot.left - plot.right, height = plot.h - plot.top - plot.bottom;
+  let current, series = [], step = 1, cursor = null, active = null, pinned = false;
+  const charts = new Map();
+  const plot = {w: 0, h: 0, left: 48, right: 12, top: 16, bottom: 32};
+  const plotWidth = () => plot.w - plot.left - plot.right;
+  const plotHeight = () => plot.h - plot.top - plot.bottom;
+  const overviewWidth = 920;
   const escape = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const value = (n, digits = 1, suffix = '') => n === null || !Number.isFinite(n) ? '—' : n.toLocaleString('en-GB', {minimumFractionDigits: digits, maximumFractionDigits: digits}) + suffix;
   const date = m => new Date(m * 60000);
@@ -137,7 +140,8 @@
   const timeLabel = m => date(m).toISOString().slice(11, 16);
   const inputValue = m => date(m).toISOString().slice(0, 16);
   const span = () => state.end - state.start + 1;
-  const x = m => plot.left + (m - state.start) / span() * width;
+  const x = m => plot.left + (m - state.start) / span() * plotWidth();
+  const overviewX = m => (m - allStart) / (latest - allStart + 1) * overviewWidth;
   const node = (tag, attrs = {}, text = null) => {
     const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
     Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
@@ -149,7 +153,8 @@
     start = Math.max(allStart, Math.min(latest, Math.floor(start)));
     end = Math.max(start, Math.min(latest, Math.floor(end)));
     if (remember && (start !== state.start || end !== state.end)) state.past.push([state.start, state.end]);
-    state.start = start; state.end = end; state.preset = preset; pinned = false; state.limit = 30;
+    state.start = start; state.end = end; state.preset = preset; state.limit = 30;
+    clearCursor();
     $('range-error').textContent = ''; $('to').setCustomValidity('');
     document.querySelectorAll('[data-hours]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hours === preset)));
     render();
@@ -173,7 +178,7 @@
     $('coverage-value').textContent = value(n.coverage, 1, '%'); $('coverage-value').className = n.coverage !== null && n.coverage < 95 ? 'warning' : '';
     $('coverage-detail').textContent = `${n.paired.toLocaleString()} / ${n.expected.toLocaleString()} eligible minutes`;
     $('restart-value').textContent = n.restarts; $('restart-value').className = n.restarts ? 'warning' : '';
-    renderPower(); renderChart(); renderThroughput(); renderUsage(); renderOverview(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
+    renderPlots(); renderUsage(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
     try { history.replaceState(null, '', '#' + new URLSearchParams({from: state.start, to: state.end, metric: state.metric, probes: [...state.selected].join(',')})); } catch (_) { /* srcdoc/file previews can disallow history changes */ }
   }
   function renderUsage() {
@@ -190,30 +195,56 @@
       return row;
     }));
   }
-  function renderThroughput() {
-    const root = $('throughput-plots'), note = $('throughput-note');
-    root.replaceChildren();
-    const rows = transfers.filter(([minute]) => minute >= state.start && minute <= state.end);
-    if (!rows.length) {
-      note.textContent = 'No throughput results in this range.';
-      return;
+  function renderPlots() {
+    plot.w = $('plot').clientWidth;
+    plot.h = $('plot').clientHeight;
+    renderPower(); renderChart(); renderThroughput(); renderOverview();
+    updateCursor();
+  }
+  function chartTicks(svg, y, count) {
+    for (let i = 0; i <= count; i++) {
+      const m = state.start + Math.round((span() - 1) * i / count);
+      svgAdd(svg, 'text', {x: plot.left + plotWidth() * i / count, y, 'text-anchor': i === 0 ? 'start' : i === count ? 'end' : 'middle'}, span() > 1440 ? dateLabel(m) : timeLabel(m));
     }
-    note.textContent = 'Fill joins consecutive successful hours. A × marks a failed attempt. Blank periods have no result. Scales differ by direction.';
-    const viewWidth = Math.max(300, Math.round(root.clientWidth));
-    const px = m => 48 + (m - state.start + .5) / span() * (viewWidth - 62);
-    const baseline = 70;
-    const stemWidth = Math.min(4, 60 * (viewWidth - 62) / span());
-    for (const [key, name, color] of [['down', 'Download', 'var(--chart-1)'], ['up', 'Upload', 'var(--chart-2)']]) {
+  }
+  function markOutages(svg, top, bottom) {
+    for (const {kind, start, end} of current.events) {
+      if (kind === 'upstream' || kind === 'local' || kind === 'unclassified') {
+        const left = Math.min(x(start), x(state.end + 1) - 1);
+        svgAdd(svg, 'rect', {class: 'outage-band', x: left, y: top, width: Math.max(1, x(end + 1) - left), height: bottom - top});
+      }
+    }
+  }
+  function renderThroughput() {
+    const rows = slice(transfers, state.start, state.end);
+    const top = 28, baseline = plot.h - plot.bottom, stemWidth = Math.min(4, 60 * plotWidth() / span());
+    for (const [key, id, name, color] of [['down', 'download', 'Download', 'var(--chart-1)'], ['up', 'upload', 'Upload', 'var(--chart-2)']]) {
+      const svg = $(id);
+      svg.replaceChildren();
+      svg.setAttribute('viewBox', `0 0 ${plot.w} ${plot.h}`);
       const samples = rows.filter(row => row[1] === key);
+      const byHour = new Map(samples.map(row => [Math.floor(row[0] / 60), row]));
       const success = samples.filter(row => row[2] === 'ok').length;
       const timeout = samples.filter(row => row[2] === 'timeout').length;
       const max = Math.ceil(samples.reduce((high, row) => Math.max(high, row[3] ?? 0), 0)) || 1;
       const title = `${name} (Mbps): ${success} complete · ${timeout} timed out · ${samples.length - success - timeout} other failures`;
-      const svg = svgAdd(root, 'svg', {viewBox: `0 0 ${viewWidth} 112`, role: 'img', 'aria-label': title});
-      svgAdd(svg, 'text', {x: 14, y: 13}, title);
-      for (const [y, label] of [[26, String(max)], [baseline, '0']]) {
-        svgAdd(svg, 'line', {x1: 48, x2: viewWidth - 14, y1: y, y2: y, stroke: 'var(--border)'});
-        svgAdd(svg, 'text', {x: 44, y: y + 3, 'text-anchor': 'end'}, label);
+      svg.setAttribute('aria-label', title);
+      const heading = plot.w < 520 ? `${name} (Mbps) · ${success} OK · ${samples.length - success} failed` : title;
+      svgAdd(svg, 'text', {x: plot.left, y: 14}, heading);
+      let next = state.start;
+      function missing(until) {
+        if (until > next) svgAdd(svg, 'rect', {class: 'missing-band', x: x(next), y: top, width: x(until) - x(next), height: baseline - top});
+      }
+      for (const hour of byHour.keys()) {
+        missing(hour * 60);
+        next = (hour + 1) * 60;
+      }
+      missing(state.end + 1);
+      markOutages(svg, top, baseline);
+      for (let i = 0; i <= 4; i++) {
+        const y = top + (baseline - top) * i / 4;
+        svgAdd(svg, 'line', {class: 'grid', x1: plot.left, x2: plot.w - plot.right, y1: y, y2: y});
+        svgAdd(svg, 'text', {x: plot.left - 9, y: y + 3, 'text-anchor': 'end'}, value(max * (4 - i) / 4, max < 4 ? 2 : 0));
       }
       const area = svgAdd(svg, 'g', {fill: color, 'fill-opacity': .28, 'pointer-events': 'none', 'aria-hidden': 'true'});
       let path = '', firstX, lastX, lastY, lastHour;
@@ -227,8 +258,8 @@
         path = '';
       }
       for (const [minute, , result, mbps] of samples) {
-        const xpos = px(minute);
-        const ypos = baseline - mbps / max * 44;
+        const xpos = x(minute + .5);
+        const ypos = baseline - mbps / max * (baseline - top);
         const hour = Math.floor(minute / 60);
         if (result !== 'ok' || hour !== lastHour + 1) finishArea();
         if (result === 'ok') {
@@ -241,24 +272,27 @@
         }
         const mark = result === 'ok'
           ? svgAdd(svg, 'circle', {cx: xpos, cy: ypos, r: 2.6, fill: color})
-          : svgAdd(svg, 'text', {x: xpos, y: 85, 'text-anchor': 'middle'}, '×');
-        const detail = result === 'ok' ? `${value(mbps, 2)} Mbps` : result.replaceAll('_', ' ');
-        svgAdd(mark, 'title', {}, `${dateLabel(minute)} UTC · ${detail}`);
+          : svgAdd(svg, 'text', {class: 'throughput-failure', x: xpos, y: baseline + 14, 'text-anchor': 'middle'}, '×');
+        svgAdd(mark, 'title', {}, `${dateLabel(minute)} UTC · ${transferDetail(result, mbps)}`);
       }
       finishArea();
-      for (const [minute, anchor] of [[state.start, 'start'], [state.end, 'end']]) {
-        if (anchor === 'end' && state.start === state.end) continue;
-        svgAdd(svg, 'text', {x: px(minute), y: 103, 'text-anchor': anchor}, `${dateLabel(minute)} UTC`);
-      }
+      chartTicks(svg, plot.h - 5, plot.w < 520 ? 2 : 5);
+      addCursor(svg, top, baseline + 14, m => {
+        const sample = byHour.get(Math.floor(m / 60));
+        return sample
+          ? tooltipRow(name, transferDetail(sample[2], sample[3]), color) + tooltipRow('Test time', `${dateLabel(sample[0])} UTC`)
+          : tooltipRow(name, 'No test result this hour');
+      });
     }
+  }
+  function transferDetail(result, mbps) {
+    return result === 'ok' ? value(mbps, 2, ' Mbps') : result === 'timeout' ? 'Timed out' : result.replaceAll('_', ' ');
   }
   function renderPower() {
     const root = $('power-timeline'), p = powerInRange(data, state.start, state.end);
     root.replaceChildren();
-    const viewWidth = Math.max(360, Math.round(root.getBoundingClientRect().width || 920));
-    root.setAttribute('viewBox', `0 0 ${viewWidth} 136`);
-    const left = 120, right = 12, w = viewWidth - left - right;
-    const px = m => left + (m - state.start) / span() * w;
+    const left = plot.left, w = plotWidth(), px = x;
+    root.setAttribute('viewBox', `0 0 ${plot.w} 136`);
     const instant = utc => utc.replace('T', ' ').replace('Z', ' UTC');
     const defs = svgAdd(root, 'defs', {});
     const estimate = svgAdd(defs, 'pattern', {id: 'heartbeat-estimate', width: 7, height: 7, patternUnits: 'userSpaceOnUse'});
@@ -276,8 +310,13 @@
       group.append(node('title', {}, title));
       svgAdd(group, 'rect', {x: px(a), y: top, width: Math.max(.6, px(b) - px(a)), height: 20, fill});
     }
-    svgAdd(root, 'text', {x: 8, y: 44, class: 'power-label'}, 'Router heartbeat');
-    svgAdd(root, 'text', {x: 8, y: 90, class: 'power-label'}, 'Mains power');
+    svgAdd(root, 'text', {x: left, y: 24, class: 'power-label'}, 'Router heartbeat');
+    svgAdd(root, 'text', {x: left, y: 70, class: 'power-label'}, 'Mains power');
+    const heartbeatLabel = i => i?.state === 'router_seen'
+      ? i.evidence === 'estimated_probe_time' ? 'Estimated heartbeat' : 'Logged heartbeat'
+      : 'Unknown';
+    const mainsLabel = i => !p.mainsAvailable ? 'Not measured'
+      : i?.state === 'mains_on' ? 'On' : i?.state === 'mains_off' ? 'Off' : 'Unknown';
     [30, 76].forEach(y => svgAdd(root, 'rect', {x: left, y, width: w, height: 20, rx: 2, fill: 'var(--secondary)'}));
     p.router.forEach(i => {
       const seen = i.state === 'router_seen', estimated = i.evidence === 'estimated_probe_time';
@@ -303,19 +342,22 @@
       svgAdd(g, 'path', {d: `M${px(m)-4},13 L${px(m)+4},13 L${px(m)},19 Z`, fill: 'var(--warning)'});
       svgAdd(g, 'rect', {x: px(m) - 5, y: 10, width: 10, height: 44, fill: 'transparent'});
     });
-    const ticks = viewWidth < 600 ? 2 : 4;
-    for (let i = 0; i <= ticks; i++) {
-      const m = state.start + Math.round((span() - 1) * i / ticks);
-      svgAdd(root, 'text', {x: left + w * i / ticks, y: 121, 'text-anchor': i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}, span() > 1440 ? dateLabel(m) : timeLabel(m));
-    }
+    chartTicks(root, 121, plot.w < 520 ? 2 : 5);
+    addCursor(root, 30, 96, m => {
+      const at = list => list.find(i => i.start <= m + .5 && m + .5 < i.end);
+      return tooltipRow('Router heartbeat', heartbeatLabel(at(p.router))) + tooltipRow('Mains power', mainsLabel(at(p.mains)))
+        + (at(p.windows) ? tooltipRow('Restart window', 'Not measured downtime') : '');
+    });
     $('power-summary').textContent = `${value(p.seen, 0)} heartbeat minutes · ${value(p.unknown, 0)} unknown`;
     const latestHeartbeat = data.power_timeline?.latest_heartbeat_at;
     $('heartbeat-latest').textContent = latestHeartbeat ? `Latest heartbeat: ${instant(latestHeartbeat)}${data.power_timeline.latest_heartbeat_estimated ? ' (estimated)' : ''}` : 'Latest heartbeat: unknown';
     const unplaced = data.power_timeline?.unplaced_heartbeat_count || 0;
-    $('power-quality').textContent = `${p.estimated ? value(p.estimated, 0) + ' estimated minute(s) · ' : ''}${unplaced ? unplaced + ' undated row(s) · ' : ''}Click a segment or restart to inspect`;
+    $('power-quality').textContent = `${p.estimated ? value(p.estimated, 0) + ' estimated minute(s) · ' : ''}${unplaced ? unplaced + ' undated row(s) · ' : ''}Double-click a segment or restart to zoom`;
   }
   function renderChart() {
-    $('plot').replaceChildren(); $('tooltip').hidden = true; cursor = -1;
+    const svg = $('plot'), height = plotHeight();
+    svg.replaceChildren();
+    svg.setAttribute('viewBox', `0 0 ${plot.w} ${plot.h}`);
     step = interval(span(), state.resolution);
     const visible = [...state.selected].filter(id => state.metric !== 'loss' || meta[id].kind === 'icmp').sort();
     series = visible.map(id => ({id, bins: buckets(current.rows[id], state.start, state.end, step, state.metric)}));
@@ -332,14 +374,12 @@
       svgAdd($('plot'), 'line', {class: 'grid', x1: plot.left, x2: plot.w - plot.right, y1: yy, y2: yy});
       svgAdd($('plot'), 'text', {x: plot.left - 9, y: yy + 3, 'text-anchor': 'end'}, value(ymax * (4 - i) / 4, ymax < 10 ? 1 : 0));
     }
-    for (let i = 0; i <= 5; i++) {
-      const m = state.start + Math.round((span() - 1) * i / 5);
-      svgAdd($('plot'), 'text', {x: plot.left + width * i / 5, y: plot.h - 10, 'text-anchor': i === 0 ? 'start' : i === 5 ? 'end' : 'middle'}, span() > 1440 ? dateLabel(m) : timeLabel(m));
-    }
+    chartTicks(svg, plot.h - 10, plot.w < 520 ? 2 : 5);
     if (state.start < firstNetwork) {
-      svgAdd($('plot'), 'rect', {x: plot.left, y: plot.top, width: Math.min(width, Math.max(0, x(firstNetwork) - plot.left)), height, fill: 'var(--secondary)', opacity: '.45'});
+      svgAdd(svg, 'rect', {x: plot.left, y: plot.top, width: Math.min(plotWidth(), x(firstNetwork) - plot.left), height, fill: 'var(--secondary)', opacity: '.45'});
       svgAdd($('plot'), 'text', {x: plot.left + 8, y: plot.top + 13}, 'Before network collection');
     }
+    markOutages(svg, plot.top, plot.top + height);
     (data.boots.restart_times ?? data.boots.known_times.slice(1)).forEach(time => {
       const m = Math.floor(Date.parse(time) / 60000);
       if (m >= state.start && m <= state.end) {
@@ -361,9 +401,8 @@
       svgAdd($('plot'), 'path', {class: 'plot-line', d, stroke: colors[s.id]});
     });
     if (!validCount) svgAdd($('plot'), 'text', {x: plot.w / 2, y: plot.h / 2, 'text-anchor': 'middle'}, visible.length ? 'No usable measurements in this range' : 'Select a probe above');
-    svgAdd($('plot'), 'line', {id: 'crosshair', class: 'crosshair', x1: 0, x2: 0, y1: plot.top, y2: plot.top + height, visibility: 'hidden'});
     svgAdd($('plot'), 'rect', {id: 'drag-selection', class: 'selection-fill', x: 0, y: plot.top, width: 0, height, visibility: 'hidden'});
-    $('cursor-readout').textContent = 'Hover to inspect';
+    addCursor(svg, plot.top, plot.top + height, metricDetails);
   }
   function renderOverview() {
     $('overview').replaceChildren();
@@ -379,6 +418,7 @@
     svgAdd($('overview'), 'path', {class: 'overview-line', d});
     svgAdd($('overview'), 'rect', {class: 'overview-range', x: (state.start - allStart) / total * 920, y: 1, width: Math.max(2, span() / total * 920), height: 40});
     svgAdd($('overview'), 'text', {x: 7, y: 13}, `All history · ${dateLabel(allStart)} — ${dateLabel(latest)}`);
+    addCursor($('overview'), 1, 41, m => tooltipRow('Public packet loss', value(bins[Math.floor((m - allStart) / ss)].value, 1, '%')), overviewX);
   }
   function renderAvailability() {
     const binSize = Math.max(1, Math.ceil(span() / 72));
@@ -440,52 +480,121 @@
     }).join('');
     $('more-events').hidden = events.length <= state.limit;
   }
-  function inspect(index, pin = false) {
-    const bins = series[0]?.bins;
-    if (!bins?.length) return;
-    cursor = Math.max(0, Math.min(bins.length - 1, index));
-    if (pin) pinned = !pinned;
-    const b = bins[cursor], xx = x((b.start + b.end + 1) / 2);
-    $('crosshair').setAttribute('x1', xx); $('crosshair').setAttribute('x2', xx); $('crosshair').setAttribute('visibility', 'visible');
-    const suffix = state.metric === 'latency' ? ' ms' : '%';
-    let html = `<div class="tooltip-title">${dateLabel(b.start)}${b.end !== b.start ? '–' + timeLabel(b.end) : ''} UTC${pinned ? ' · pinned' : ''}</div>`;
-    series.forEach(s => { const bin = s.bins[cursor]; html += `<div class="tooltip-row"><span><i class="swatch" style="--probe-color:${colors[s.id]}"></i>${meta[s.id].name}</span><strong>${value(bin.value, state.metric === 'latency' ? 0 : 1, suffix)}</strong></div>`; });
-    const bootCount = data.boots.known_times.filter(t => { const m = Math.floor(Date.parse(t) / 60000); return m >= b.start && m <= b.end; }).length;
-    if (bootCount) html += `<div class="tooltip-row warning">↻ ${bootCount} router boot record(s)</div>`;
-    $('tooltip').innerHTML = html; $('tooltip').hidden = false;
-    const fraction = xx / plot.w, boxWidth = $('plot-wrap').clientWidth, tooltipWidth = $('tooltip').offsetWidth;
-    $('tooltip').style.left = Math.max(0, Math.min(boxWidth - tooltipWidth - 5, fraction * boxWidth + (fraction > .65 ? -tooltipWidth - 12 : 12))) + 'px';
-    $('cursor-readout').textContent = `${dateLabel(b.start)} UTC${pinned ? ' · pinned' : ''}`;
+  function tooltipRow(label, detail, color) {
+    return `<div class="tooltip-row"><span>${color ? `<i class="swatch" style="--probe-color:${color}"></i>` : ''}${escape(label)}</span><strong>${escape(detail)}</strong></div>`;
   }
-  function pointerX(event, element, vbWidth) {
-    const rect = element.getBoundingClientRect();
-    return Math.max(0, Math.min(vbWidth, (event.clientX - rect.left) / rect.width * vbWidth));
+  function metricDetails(m) {
+    const index = Math.floor((m - state.start) / step);
+    const start = state.start + index * step, end = Math.min(state.end, start + step - 1);
+    const latency = state.metric === 'latency';
+    let html = start === end ? '' : tooltipRow('Bin (UTC)', `${dateLabel(start)} – ${dateLabel(end)}`);
+    for (const {id, bins} of series) html += tooltipRow(meta[id].name, value(bins[index].value, latency ? 0 : 1, latency ? ' ms' : '%'), colors[id]);
+    const bootCount = data.boots.known_times.filter(t => { const minute = Math.floor(Date.parse(t) / 60000); return minute >= start && minute <= end; }).length;
+    if (bootCount) html += tooltipRow('Router boot records', bootCount);
+    return html;
   }
-  function bindBrush(element, overview = false) {
+  function addCursor(svg, top, bottom, details, scale = x) {
+    const line = svgAdd(svg, 'line', {class: 'crosshair', x1: 0, x2: 0, y1: top, y2: bottom, visibility: 'hidden'});
+    charts.set(svg, {line, details, scale});
+  }
+  function updateCursor() {
+    for (const {line, scale} of charts.values()) {
+      line.setAttribute('visibility', cursor === null ? 'hidden' : 'visible');
+      line.toggleAttribute('data-pinned', pinned);
+      if (cursor !== null) {
+        const xx = scale(cursor + .5);
+        line.setAttribute('x1', xx); line.setAttribute('x2', xx);
+      }
+    }
+    const label = cursor === null ? '' : `${dateLabel(cursor)} UTC${pinned ? ' · pinned' : ''}`;
+    $('cursor-readout').textContent = label || 'Hover to inspect';
+    const tip = $('tooltip');
+    tip.hidden = !active || cursor === null;
+    if (tip.hidden) return;
+    const {scale, details} = charts.get(active);
+    const g = current.maps[1].get(cursor), b = current.maps[2].get(cursor);
+    const noReply = g?.[V] && b?.[V] && !g[O] && !b[O];
+    tip.innerHTML = `<div class="tooltip-title">${label}</div>${details(cursor)}${noReply ? '<div class="tooltip-row negative">Neither public probe replied</div>' : ''}`;
+    const wrap = active.parentElement;
+    if (tip.parentElement !== wrap) wrap.append(tip);
+    const bounds = active.getBoundingClientRect(), tooltipWidth = tip.offsetWidth;
+    const xx = scale(cursor + .5) / active.viewBox.baseVal.width * bounds.width + bounds.left - wrap.getBoundingClientRect().left;
+    tip.style.left = Math.max(0, Math.min(wrap.clientWidth - tooltipWidth, xx + (xx > bounds.width * .65 ? -tooltipWidth - 12 : 12))) + 'px';
+  }
+  function clearCursor() {
+    cursor = null; active = null; pinned = false;
+    updateCursor();
+  }
+  function leaveChart(svg) {
+    if (active !== svg) return;
+    active = null;
+    if (!pinned) cursor = null;
+    updateCursor();
+  }
+  function inspect(svg, minute, toggle = false) {
+    const next = pinned && !toggle ? cursor : minute;
+    if (toggle) pinned = !pinned;
+    if (!toggle && active === svg && cursor === next) return;
+    active = svg; cursor = next;
+    updateCursor();
+  }
+  function bindChart(svg, brush = false) {
     let drag = null;
-    const bounds = overview ? [0, 920] : [plot.left, plot.w - plot.right];
-    const asMinute = xx => overview ? allStart + xx / 920 * (latest - allStart + 1) : state.start + (xx - plot.left) / width * span();
-    element.addEventListener('pointerdown', e => {
-      if (e.button !== 0) return;
-      const xx = pointerX(e, element, 920);
-      if (xx < bounds[0] || xx > bounds[1]) return;
-      drag = xx; element.setPointerCapture(e.pointerId);
+    const overview = svg === $('overview'), main = svg === $('plot');
+    const right = () => overview ? overviewWidth : plot.w - plot.right;
+    const left = overview ? 0 : plot.left;
+    const asMinute = xx => overview ? allStart + xx / overviewWidth * (latest - allStart + 1) : state.start + (xx - left) / plotWidth() * span();
+    const pointerX = e => {
+      const rect = svg.getBoundingClientRect();
+      return (e.clientX - rect.left) / rect.width * svg.viewBox.baseVal.width;
+    };
+    function hover(e, toggle = false) {
+      const xx = pointerX(e);
+      const minute = Math.min(overview ? latest : state.end, Math.floor(asMinute(xx)));
+      if (xx >= left && xx <= right() && minute >= state.start && minute <= state.end) inspect(svg, minute, toggle);
+      else if (pinned && !toggle) inspect(svg, cursor);
+      else if (pinned) clearCursor();
+      else leaveChart(svg);
+    }
+    svg.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') hover(e); });
+    svg.addEventListener('pointermove', e => {
+      if (drag === null) {
+        if (e.pointerType !== 'touch') hover(e);
+      } else if (main) {
+        const xx = Math.max(left, Math.min(right(), pointerX(e)));
+        const rect = $('drag-selection');
+        rect.setAttribute('visibility', 'visible');
+        rect.setAttribute('x', Math.min(xx, drag));
+        rect.setAttribute('width', Math.abs(xx - drag));
+      }
     });
-    element.addEventListener('pointermove', e => {
-      const xx = Math.max(bounds[0], Math.min(bounds[1], pointerX(e, element, 920)));
-      if (drag !== null && !overview) {
-        const rect = $('drag-selection'); rect.setAttribute('visibility', 'visible'); rect.setAttribute('x', Math.min(xx, drag)); rect.setAttribute('width', Math.abs(xx - drag));
-      } else if (drag === null && !overview && !pinned) inspect(Math.floor((asMinute(xx) - state.start) / step));
+    svg.addEventListener('pointerleave', () => leaveChart(svg));
+    svg.addEventListener('blur', () => leaveChart(svg));
+    svg.addEventListener('keydown', e => { if (e.key === 'Escape') clearCursor(); });
+    if (!brush) {
+      svg.addEventListener('click', e => hover(e, true));
+      return;
+    }
+    svg.addEventListener('pointerdown', e => {
+      const xx = pointerX(e);
+      if (e.button !== 0 || xx < left || xx > right()) return;
+      drag = xx; svg.setPointerCapture(e.pointerId);
     });
-    element.addEventListener('pointerup', e => {
+    svg.addEventListener('pointerup', e => {
       if (drag === null) return;
-      const xx = Math.max(bounds[0], Math.min(bounds[1], pointerX(e, element, 920))), from = drag; drag = null;
-      if (Math.abs(xx - from) > 8) range(asMinute(Math.min(xx, from)), asMinute(Math.max(xx, from)));
-      else if (!overview) { $('drag-selection').setAttribute('visibility', 'hidden'); inspect(Math.floor((asMinute(xx) - state.start) / step), true); }
+      const xx = Math.max(left, Math.min(right(), pointerX(e))), from = drag;
+      drag = null;
+      if (main) $('drag-selection').setAttribute('visibility', 'hidden');
+      if (Math.abs(xx - from) / svg.viewBox.baseVal.width * svg.clientWidth > 8) {
+        range(asMinute(Math.min(xx, from)), asMinute(Math.max(xx, from)));
+      } else hover(e, true);
     });
-    element.addEventListener('pointercancel', () => { drag = null; if (!overview) $('drag-selection').setAttribute('visibility', 'hidden'); });
-    element.addEventListener('pointerleave', () => { if (!overview && !pinned && drag === null) { $('tooltip').hidden = true; $('crosshair').setAttribute('visibility', 'hidden'); } });
-    element.addEventListener('dblclick', () => range(allStart, latest, true, 'all'));
+    svg.addEventListener('pointercancel', () => {
+      drag = null;
+      if (main) $('drag-selection').setAttribute('visibility', 'hidden');
+      leaveChart(svg);
+    });
+    svg.addEventListener('dblclick', () => range(allStart, latest, true, 'all'));
   }
   document.querySelectorAll('[data-hours]').forEach(b => b.addEventListener('click', () => {
     const hours = b.dataset.hours;
@@ -510,7 +619,7 @@
   document.addEventListener('click', e => {
     const toggle = e.target.closest('[data-probe]');
     if (toggle && !toggle.disabled) { const id = Number(toggle.dataset.probe); state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id); render(); }
-    const cell = e.target.closest('[data-start]'); if (cell) range(Number(cell.dataset.start), Number(cell.dataset.end));
+    const cell = e.target.closest('#availability [data-start]'); if (cell) range(Number(cell.dataset.start), Number(cell.dataset.end));
     const sort = e.target.closest('[data-sort]'); if (sort) { state.descending = state.sort === sort.dataset.sort ? !state.descending : false; state.sort = sort.dataset.sort; renderProbes(); }
     const event = e.target.closest('[data-event-start]'); if (event) focusEvent(event);
   });
@@ -526,22 +635,32 @@
     const segment = e.target.closest('[data-start]');
     if (segment && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); range(Number(segment.dataset.start), Number(segment.dataset.end)); }
   });
+  $('power-timeline').addEventListener('dblclick', e => {
+    const segment = e.target.closest('[data-start]');
+    if (segment) range(Number(segment.dataset.start), Number(segment.dataset.end));
+  });
   $('event-body').addEventListener('keydown', e => { const row = e.target.closest('[data-event-start]'); if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); focusEvent(row); } });
   $('event-filter').addEventListener('change', () => { state.filter = $('event-filter').value; state.limit = 30; renderEvents(); });
   $('event-search').addEventListener('input', () => { state.search = $('event-search').value; state.limit = 30; renderEvents(); });
   $('more-events').addEventListener('click', () => { state.limit += 50; renderEvents(); });
   $('show-boots').addEventListener('click', () => { state.filter = 'boot'; state.search = ''; $('event-search').value = ''; $('event-filter').value = 'boot'; range(allStart, latest, true, 'all'); $('events-panel').scrollIntoView({block: 'start', behavior: 'smooth'}); });
-  $('plot').addEventListener('keydown', e => {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); inspect(cursor < 0 ? 0 : cursor + (e.key === 'ArrowRight' ? 1 : -1)); }
-    if (e.key === 'Escape') { pinned = false; $('tooltip').hidden = true; $('crosshair').setAttribute('visibility', 'hidden'); }
-    if (e.key === 'Enter' && cursor >= 0) inspect(cursor, true);
-  });
+  for (const id of ['plot', 'download', 'upload']) {
+    $(id).addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const jump = (id === 'plot' ? step : 60) * (e.key === 'ArrowRight' ? 1 : -1);
+        const minute = cursor === null ? state.start : Math.max(state.start, Math.min(state.end, cursor + jump));
+        inspect($(id), minute);
+      }
+      if (e.key === 'Enter' && cursor !== null) inspect($(id), cursor, true);
+    });
+  }
   $('overview').addEventListener('keydown', e => { if (e.key === 'Enter') range(allStart, latest, true, 'all'); });
-  bindBrush($('plot')); bindBrush($('overview'), true);
+  for (const id of ['power-timeline', 'plot', 'overview', 'download', 'upload']) bindChart($(id), id === 'plot' || id === 'overview');
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { renderPower(); renderThroughput(); }, 100);
+    resizeTimer = setTimeout(renderPlots, 100);
   });
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.has('from') && hash.has('to')) {
