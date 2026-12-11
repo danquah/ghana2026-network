@@ -9,6 +9,7 @@ const end = 29942400, stamp = m => new Date(m * 60000).toISOString();
 function html(minutes) {
   const start = end - minutes + 1;
   const points = [start, end - 60, end].flatMap(t => [0, 1, 2].map(p => [t, p, 1, 1, 1, 3, 3, 40, 1]));
+  if (start < end - 110) points.push([end - 110, 2, 1, 1, 1, 3, 3, 83, 1]);
   for (let t = end - 290; t <= end - 288 && t >= start; t++) {
     points.push([t, 0, 1, 1, 1, 3, 3, 40, 1], ...[1, 2].map(p => [t, p, 1, 1, 0, 3, 0, null, 3]));
   }
@@ -16,7 +17,7 @@ function html(minutes) {
     history: {points, probes: ['Gateway', 'Google', 'Bodil', 'DNS', 'HTTPS'].map((name, i) => ({name, kind: i < 3 ? 'icmp' : i === 3 ? 'dns' : 'https', cadence_seconds: i < 3 ? 60 : 300}))},
     throughput: [[end - 410, 'down', 'ok', 8], [end - 350, 'down', 'ok', 12],
       [end - 230, 'down', 'ok', 16], [end - 170, 'down', 'timeout', null],
-      [end - 110, 'down', 'ok', 32], [end - 110, 'up', 'timeout', null]],
+      [end - 110, 'down', 'ok', 32], [end - 109, 'up', 'timeout', null]],
     internet_usage: [[Math.floor(end / 1440) - 2, 2e9, 1e9, 45]],
     internet_usage_through: stamp(end - 1),
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
@@ -97,8 +98,9 @@ test('throughput shades successful hours without painting over gaps or timeouts'
   const download = page.locator('#download'), upload = page.locator('#upload');
   assert.match(await download.locator('circle title').last().textContent(), /32\.00 Mbps/);
   assert.match(await upload.getAttribute('aria-label'), /1 timed out/);
-  assert.equal((await download.boundingBox()).height, (await page.locator('#plot').boundingBox()).height);
-  assert.equal((await upload.boundingBox()).height, (await page.locator('#plot').boundingBox()).height);
+  const height = (await page.locator('#plot').boundingBox()).height;
+  assert.equal((await download.boundingBox()).height, height * .75);
+  assert.equal((await upload.boundingBox()).height, height * .75);
   const painted = await download.evaluate(svg => {
     const points = [...svg.querySelectorAll('circle')].map(mark => mark.cx.baseVal.value);
     const shapes = [...svg.querySelectorAll('g path, g rect')];
@@ -117,12 +119,21 @@ test('throughput shades successful hours without painting over gaps or timeouts'
     return [at('.outage-band', 310), at('.outage-band', 429), at('.missing-band', 310), at('.missing-band', 429)];
   });
   assert.deepEqual(bandMinutes, [true, false, true, false], 'unanswered probes, missing tests, and failed tests are distinct');
+  const gapX = await download.evaluate(svg => {
+    const band = svg.querySelector('.outage-band').getBoundingClientRect();
+    return Math.round(band.left + band.width / 2 - svg.getBoundingClientRect().left);
+  });
+  await download.hover({position: {x: gapX, y: 50}});
+  assert.match(await page.locator('#tooltip').textContent(), /Bodil pingNo reply/);
   await page.locator('#from').fill(stamp(end - 60).slice(0, 16));
   assert.match(await download.getAttribute('aria-label'), /0 complete/);
   assert.equal(await download.locator('circle').count(), 0);
   const box = await download.boundingBox();
   await download.hover({position: {x: box.width / 2, y: 50}});
-  assert.match(await page.locator('#tooltip').textContent(), /No test result this hour/);
+  const tip = await page.locator('#tooltip').textContent();
+  assert.match(tip, /DownloadNo test result this hour/);
+  assert.match(tip, /UploadNo test result this hour/);
+  assert.match(tip, /Bodil pingNo ping result/);
 });
 
 test('chart cursors share one minute, pin across scrolling, and show local details', async t => {
@@ -134,7 +145,9 @@ test('chart cursors share one minute, pin across scrolling, and show local detai
   const sampleX = await download.locator('circle').last().getAttribute('cx');
   const hit = {x: Math.round(+sampleX), y: 100};
   await download.hover({position: hit});
-  assert.match(await tip.textContent(), /Download32\.00 Mbps/);
+  const rows = tip.locator('.tooltip-row');
+  const details = ['Download · 06:1032.00 Mbps', 'Upload · 06:11Timed out', 'Bodil ping83 ms'];
+  assert.deepEqual(await rows.allTextContents(), details);
   assert.equal(await visibleLines.count(), 5);
   assert.equal(await x(download), await x(plot));
   const minute = await title.textContent(), position = await x(plot);
@@ -145,7 +158,7 @@ test('chart cursors share one minute, pin across scrolling, and show local detai
   assert.equal(await visibleLines.count(), 5);
   await upload.hover({position: {x: 100, y: 100}});
   assert.equal(await title.textContent(), `${minute} · pinned`);
-  assert.match(await tip.textContent(), /UploadTimed out/);
+  assert.deepEqual(await rows.allTextContents(), details);
   assert.equal(await x(upload), position);
   await page.locator('#power-timeline').hover({position: {x: 100, y: 40}});
   assert.match(await tip.textContent(), /Mains powerNot measured/);

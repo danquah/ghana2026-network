@@ -217,13 +217,31 @@
   }
   function renderThroughput() {
     const rows = slice(transfers, state.start, state.end);
-    const top = 28, baseline = plot.h - plot.bottom, stemWidth = Math.min(4, 60 * plotWidth() / span());
-    for (const [key, id, name, color] of [['down', 'download', 'Download', 'var(--chart-1)'], ['up', 'upload', 'Upload', 'var(--chart-2)']]) {
+    const h = $('download').getBoundingClientRect().height;
+    const top = 28, baseline = h - plot.bottom, stemWidth = Math.min(4, 60 * plotWidth() / span());
+    const plots = [['down', 'download', 'Download', 'var(--chart-1)'], ['up', 'upload', 'Upload', 'var(--chart-2)']]
+      .map(([key, id, name, color]) => {
+        const samples = rows.filter(row => row[1] === key);
+        return {id, name, color, samples, byHour: new Map(samples.map(row => [Math.floor(row[0] / 60), row]))};
+      });
+    function details(m) {
+      const hour = Math.floor(m / 60);
+      let html = '';
+      for (const {name, color, byHour} of plots) {
+        const sample = byHour.get(hour);
+        html += sample
+          ? tooltipRow(`${name} · ${timeLabel(sample[0])}`, transferDetail(sample[2], sample[3]), color)
+          : tooltipRow(name, 'No test result this hour', color);
+      }
+      const ping = current.maps[2].get(m);
+      const rtt = ping?.[L] != null ? value(ping[L], 0, ' ms')
+        : ping?.[V] && !ping[O] ? 'No reply' : 'No ping result';
+      return html + tooltipRow('Bodil ping', rtt);
+    }
+    for (const {id, name, color, samples, byHour} of plots) {
       const svg = $(id);
       svg.replaceChildren();
-      svg.setAttribute('viewBox', `0 0 ${plot.w} ${plot.h}`);
-      const samples = rows.filter(row => row[1] === key);
-      const byHour = new Map(samples.map(row => [Math.floor(row[0] / 60), row]));
+      svg.setAttribute('viewBox', `0 0 ${plot.w} ${h}`);
       const success = samples.filter(row => row[2] === 'ok').length;
       const timeout = samples.filter(row => row[2] === 'timeout').length;
       const max = Math.ceil(samples.reduce((high, row) => Math.max(high, row[3] ?? 0), 0)) || 1;
@@ -276,13 +294,8 @@
         svgAdd(mark, 'title', {}, `${dateLabel(minute)} UTC · ${transferDetail(result, mbps)}`);
       }
       finishArea();
-      chartTicks(svg, plot.h - 5, plot.w < 520 ? 2 : 5);
-      addCursor(svg, top, baseline + 14, m => {
-        const sample = byHour.get(Math.floor(m / 60));
-        return sample
-          ? tooltipRow(name, transferDetail(sample[2], sample[3]), color) + tooltipRow('Test time', `${dateLabel(sample[0])} UTC`)
-          : tooltipRow(name, 'No test result this hour');
-      });
+      chartTicks(svg, h - 5, plot.w < 520 ? 2 : 5);
+      addCursor(svg, top, baseline + 14, details);
     }
   }
   function transferDetail(result, mbps) {
