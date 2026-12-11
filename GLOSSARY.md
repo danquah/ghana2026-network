@@ -13,3 +13,9 @@ _Avoid_: Power outage, outage duration
 
 **Mains outage**:
 An interval when an independent monitor confirms that mains power is absent.
+
+**Suspected power outage**:
+A restart window long enough to suggest loss of power, without a mains measurement.
+
+**Service window**:
+A declared interval for planned work that can interrupt power or the network. It is not a measurement of downtime.

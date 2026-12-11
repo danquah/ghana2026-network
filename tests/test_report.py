@@ -83,6 +83,29 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(s['reachability'], 100)
         self.assertEqual(s['incidents'][0]['kind'], 'gap')
 
+    def test_service_window_splits_gap_without_changing_evidence(self):
+        self.write_rows(self.paired() + self.paired(time='2026-12-06T11:04:10Z', uptime='340'))
+        config = self.root / 'windows.json'
+        windows = [dict(start_utc='2026-12-06T11:02:00Z', end_utc='2026-12-06T11:03:00Z', label='Electrical work')]
+        config.write_text(json.dumps(windows))
+        payload = r.generate(self.root, self.root / 'site', NOW, service_path=config)
+        summary = json.loads((self.root / 'site/summary.json').read_text())
+        self.assertEqual(summary['power_timeline']['service_windows'], windows)
+        self.assertFalse(payload['power_timeline']['mains_monitor_available'])
+        day = summary['windows']['day']
+        planned = r.minute(r.timestamp(windows[0]['start_utc']))
+        self.assertEqual([(e['kind'], e['first_minute'], e['affected_minutes']) for e in day['incidents']],
+                         [('gap', planned + 1, 1), ('planned_gap', planned, 1), ('gap', planned - 1, 1)])
+        self.assertEqual((day['coverage'], day['reachability'], day['failed_minutes']), (40, 100, 0))
+
+    def test_invalid_service_window_fails_build(self):
+        config = self.root / 'windows.json'
+        config.write_text(json.dumps([
+            dict(start_utc='2026-12-06T11:02:01Z', end_utc='2026-12-06T11:03:00Z', label='Electrical work')
+        ]))
+        with self.assertRaisesRegex(ValueError, 'UTC minute bounds'):
+            r.generate(self.root, self.root / 'site', NOW, service_path=config)
+
     def test_one_missing_path_does_not_count_as_good_or_failed(self):
         self.write_rows([row()])
         s = self.analyze()

@@ -25,6 +25,17 @@ test('missing data lowers coverage but does not reduce sampled reachability', ()
   assert.equal(s.paired, 2); assert.equal(s.coverage, 200 / 3); assert.equal(s.reachability, 100);
   assert.equal(s.events.filter(e => e.kind === 'gap')[0].count, 1);
 });
+test('service windows split gaps and leave observed failures alone', () => {
+  const d = data([point(base, 1), point(base, 2),
+    point(base + 3, 0), point(base + 3, 1, {received: 0}), point(base + 3, 2, {received: 0})]);
+  d.power_timeline = {service_windows: [{start_utc: stamp(base + 2), end_utc: stamp(base + 4), label: 'Electrical work'}]};
+  const s = m.summarize(d, m.indexData(d), base, base + 4);
+  assert.deepEqual(s.events.map(e => [e.kind, e.start - base, e.end - base]), [
+    ['gap', 4, 4], ['upstream', 3, 3], ['planned_gap', 2, 2], ['service_window', 2, 3], ['gap', 1, 1]
+  ]);
+  assert.equal(s.coverage, 40);
+  assert.equal(s.failed, 1);
+});
 test('one missing path is neither a success nor a paired failure', () => {
   const s = summarize([point(base, 1)]); assert.equal(s.paired, 0); assert.equal(s.reachability, null); assert.equal(s.failed, 0);
 });
@@ -90,6 +101,21 @@ test('restart-window events are included on overlap and never have a downtime co
   const s = m.summarize(d, m.indexData(d), base + 1, base + 1);
   const events = s.events.filter(e => e.kind === 'restart_window');
   assert.equal(events.length, 1); assert.equal(events[0].count, null);
+});
+test('classified windows replace duplicate boot rows but keep the boot count', () => {
+  const d = data([], [base - 1, base + 1, base + 4, base + 5]);
+  d.power_timeline = {restart_windows: [
+    {start_utc: stamp(base + .5), end_utc: stamp(base + 1), classification: 'short_restart'},
+    {start_utc: stamp(base + 2), end_utc: stamp(base + 4), classification: 'suspected_power_outage'}
+  ]};
+  const s = m.summarize(d, m.indexData(d), base, base + 5);
+  assert.equal(s.restarts, 3);
+  assert.deepEqual(s.events.filter(e => e.kind !== 'gap').map(e => [e.kind, e.gap, e.count]), [
+    ['boot', undefined, null], ['suspected_power_outage', '2m 0s from last heartbeat to boot', null],
+    ['short_restart', '30s from last heartbeat to boot', null]
+  ]);
+  const edge = m.summarize(d, m.indexData(d), base + 4, base + 4);
+  assert.equal(edge.events.find(e => e.kind !== 'gap').kind, 'suspected_power_outage');
 });
 test('first dated boot after an undated baseline is a restart', () => {
   const d = data([], [base]); d.boots.baseline_at = null; d.boots.restart_times = [stamp(base)];

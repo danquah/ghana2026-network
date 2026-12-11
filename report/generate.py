@@ -188,7 +188,23 @@ def slots(rows):
     return result
 
 
-def build_window(samples, boots, start, end, label):
+def load_service_windows(path):
+    windows = json.loads(path.read_text())
+    if not isinstance(windows, list):
+        raise ValueError(f'{path}: expected a list of service windows')
+    parsed = []
+    for index, window in enumerate(windows, 1):
+        if not isinstance(window, dict) or window.keys() != {'start_utc', 'end_utc', 'label'}:
+            raise ValueError(f'{path}: window {index} needs start_utc, end_utc and label')
+        start, end = (timestamp(window[key]) for key in ('start_utc', 'end_utc'))
+        if (not start or not end or start >= end or start.second or end.second
+                or not isinstance(window['label'], str) or not window['label'].strip()):
+            raise ValueError(f'{path}: window {index} needs increasing UTC minute bounds and a nonempty label')
+        parsed.append(dict(start_utc=iso(start), end_utc=iso(end), label=window['label'].strip()))
+    return sorted(parsed, key=lambda window: window['start_utc'])
+
+
+def build_window(samples, boots, start, end, label, service_minutes=()):
     rows = [s for s in samples if start <= s.time <= end]
     first = max(start, samples[0].time) if samples else start
     eligible = max(0, minute(end) - minute(first) + 1) if rows else 0
@@ -231,10 +247,14 @@ def build_window(samples, boots, start, end, label):
         elif g.state != 'good' or b.state != 'good':
             impaired += 1
             events.append((m, 'path'))
-    # Gaps are measurement gaps, never counted as internet downtime.
+    # Planned gaps still count as missing coverage, not internet downtime.
+    plans = iter(service_minutes)
+    plan = next(plans, None)
     for m in range(minute(first), minute(end) + 1) if eligible else []:
         if not any(m in mapping and mapping[m].usable for mapping in (gateway, google, bodil)):
-            events.append((m, 'gap'))
+            while plan and plan[1] <= m:
+                plan = next(plans, None)
+            events.append((m, 'planned_gap' if plan and plan[0] <= m else 'gap'))
     for sample in rows:
         if sample.key[0] in ('dns', 'https') and sample.usable and sample.result != 'ok':
             events.append((minute(sample.time), sample.key[0]))
@@ -281,7 +301,17 @@ def build_history(samples):
                         for p, _, name, detail, cadence in TARGETS])
 
 
-def build_power_timeline(heartbeats, boots):
+def _restart_kind(last, boot, service_windows):
+    if boot - last < timedelta(minutes=2):
+        return 'short_restart'
+    missing = iso(last.replace(second=0, microsecond=0) + timedelta(minutes=1))
+    restored = iso(boot)
+    if any(w['start_utc'] <= missing and restored <= w['end_utc'] for w in service_windows):
+        return 'planned_interruption'
+    return 'suspected_power_outage'
+
+
+def build_power_timeline(heartbeats, boots, service_windows=()):
     """Export evidence intervals, never inferred mains states or boot IDs."""
     minute_rows, boot_rows = {}, {}
     for heartbeat in heartbeats:
@@ -296,7 +326,7 @@ def build_power_timeline(heartbeats, boots):
     result = dict(start_utc=None, end_utc=None, latest_observation_at=iso(max(observations)) if observations else None,
                   latest_heartbeat_at=None, latest_heartbeat_estimated=False,
                   unplaced_heartbeat_count=sum(h.time is None for h in heartbeats),
-                  router_intervals=[], restart_windows=[], restart_markers=[],
+                  router_intervals=[], restart_windows=[], restart_markers=[], service_windows=list(service_windows),
                   mains_monitor_available=False, mains_intervals=[])
     if minute_rows:
         latest = minute_rows[max(minute_rows)]
@@ -342,7 +372,8 @@ def build_power_timeline(heartbeats, boots):
         if candidates:
             last = max(candidates, key=lambda h: h.time)
             result['restart_windows'].append(dict(start_utc=iso(last.time), end_utc=iso(boot_time),
-                state='restart_window', evidence='boot_history',
+                state='restart_window', classification=_restart_kind(last.time, boot_time, service_windows),
+                evidence='boot_history',
                 heartbeat_evidence='estimated_probe_time' if last.estimated else 'probe_row'))
     result['restart_markers'].sort(key=lambda marker: marker['utc'])
     result['restart_windows'].sort(key=lambda window: window['start_utc'])
@@ -414,10 +445,12 @@ def load_usage(data, now):
     return [[day, *values] for day, values in sorted(totals.items())], through
 
 
-def generate(data, output, now):
+def generate(data, output, now, *, service_path=None):
+    service_windows = load_service_windows(service_path or Path(__file__).with_name('service-windows.json'))
+    service_minutes = [(minute(timestamp(w['start_utc'])), minute(timestamp(w['end_utc']))) for w in service_windows]
     samples, boots, diagnostics, heartbeats = load(data, now)
     usage, usage_through = load_usage(data, now)
-    power_timeline = build_power_timeline(heartbeats, boots)
+    power_timeline = build_power_timeline(heartbeats, boots, service_windows)
     latest = samples[-1].time if samples else None
     end = timestamp(power_timeline['latest_observation_at']) or latest or now
     earliest = min([s.time for s in samples[:1]] + [t for t in boots.values() if t] + [end]
@@ -427,7 +460,7 @@ def generate(data, output, now):
     for key, start, label in [('day', boundary - timedelta(hours=24), 'Last 24 hours'),
                                ('week', boundary - timedelta(days=7), 'Last 7 days'),
                                ('all', earliest, 'All records')]:
-        windows[key] = build_window(samples, boots, start, end, label)[0]
+        windows[key] = build_window(samples, boots, start, end, label, service_minutes)[0]
     notes_path = Path(__file__).with_name('analysis.json')
     notes = json.loads(notes_path.read_text()) if notes_path.exists() else []
     if not isinstance(notes, list) or any(not isinstance(n, dict) or not timestamp(n.get('time')) or not isinstance(n.get('text'), str) for n in notes):
@@ -468,6 +501,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', type=Path, required=True, help='Telemetry checkout (not the source checkout)')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--service-windows', type=Path, help='Override the public service window file')
     parser.add_argument('--now', help='Reproducible UTC build time, e.g. 2026-12-06T10:00:00Z')
     args = parser.parse_args()
     now = timestamp(args.now) if args.now else datetime.now(UTC).replace(microsecond=0)
@@ -475,7 +509,7 @@ def main():
         parser.error('--now must be YYYY-MM-DDTHH:MM:SSZ')
     if not args.data.is_dir():
         parser.error('--data must exist')
-    generate(args.data, args.output, now)
+    generate(args.data, args.output, now, service_path=args.service_windows)
 
 
 if __name__ == '__main__':

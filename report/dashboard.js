@@ -9,11 +9,16 @@
     local: ['Local-link interruption?', 'Gateway and both public paths unanswered. Cause unconfirmed.', 'network'],
     unclassified: ['Public paths unanswered', 'Both public paths unanswered; gateway evidence missing.', 'network'],
     gap: ['Missing measurements', 'No usable ping samples. Network and power state unknown.', 'gap'],
+    planned_gap: ['Planned service gap', 'No usable ping samples during a service window. Mains state unknown.', 'planned'],
+    service_window: ['Service window', 'Planned work, not a measurement of downtime.', 'planned'],
     dns: ['DNS failure', 'Configured-resolver check failed.', 'service'],
     https: ['HTTPS failure', 'Website check failed; not evidence of a whole-internet outage.', 'service'],
     boot: ['Router boot', 'Cause unknown. A boot does not establish a power outage.', 'boot'],
     baseline: ['First recorded boot', 'Baseline record, not counted as an observed restart.', 'boot'],
-    restart_window: ['Restart window', 'Last heartbeat of the preceding boot → next known boot. Not measured downtime.', 'boot']
+    restart_window: ['Restart window', 'Cause unknown.', 'boot'],
+    short_restart: ['Short router restart', 'The gap was too short to flag as a power outage.', 'boot'],
+    suspected_power_outage: ['Suspected power outage', 'Inferred from the heartbeat gap and router boot. Mains loss not confirmed.', 'power'],
+    planned_interruption: ['Planned interruption', 'A service window covers the heartbeat gap through the router boot.', 'planned']
   };
   const pct = (n, d) => d ? 100 * n / d : null;
   const sum = (rows, col) => rows.reduce((a, p) => a + p[col], 0);
@@ -49,11 +54,16 @@
         failures: sum(valid, V) - sum(valid, O)};
     });
     let paired = 0, reachable = 0, impaired = 0;
+    const plans = clipIntervals(data.power_timeline?.service_windows, start, end);
+    let plan = 0;
     const ticks = new Map();
     function add(kind, m) { if (!ticks.has(kind)) ticks.set(kind, []); ticks.get(kind).push(m); }
     for (let m = first; m <= end; m++) {
       const local = maps[0].get(m), g = maps[1].get(m), b = maps[2].get(m);
-      if (![local, g, b].some(p => p && p[V])) add('gap', m);
+      if (![local, g, b].some(p => p && p[V])) {
+        while (plans[plan]?.end <= m) plan++;
+        add(plans[plan]?.start <= m ? 'planned_gap' : 'gap', m);
+      }
       if (!g || !b || !g[V] || !b[V]) continue;
       paired++;
       if (g[O] || b[O]) {
@@ -62,7 +72,7 @@
       } else add(local && local[V] ? (local[O] ? 'upstream' : 'local') : 'unclassified', m);
     }
     [3, 4].forEach(id => rows[id].forEach(p => { if (p[V] && p[O] < p[V]) add(id === 3 ? 'dns' : 'https', p[T]); }));
-    const events = [];
+    const events = plans.map(w => ({kind: 'service_window', start: w.start, end: w.end - 1, count: null, label: w.label}));
     ticks.forEach((minutes, kind) => {
       let last;
       minutes.forEach(m => {
@@ -73,15 +83,25 @@
     let restarts = 0;
     const restartTimes = data.boots.restart_times ?? data.boots.known_times.slice(1);
     const baseline = data.boots.baseline_at === undefined ? data.boots.known_times[0] : data.boots.baseline_at;
+    const restartWindows = data.power_timeline?.restart_windows ?? [];
+    const bounded = new Map();
+    restartWindows.forEach(w => bounded.set(w.end_utc, 1 + (bounded.get(w.end_utc) ?? 0)));
     const bootEvents = restartTimes.map(time => ({time, kind: 'boot'}));
     if (baseline) bootEvents.push({time: baseline, kind: 'baseline'});
     bootEvents.forEach(({time, kind}) => {
       const m = Math.floor(Date.parse(time) / 60000);
-      if (m >= start && m <= end) { if (kind === 'boot') restarts++; events.push({kind, start: m, end: m, count: null}); }
+      if (m < start || m > end) return;
+      if (kind === 'boot') {
+        restarts++;
+        const windows = bounded.get(time);
+        if (windows) { bounded.set(time, windows - 1); return; }
+      }
+      events.push({kind, start: m, end: m, count: null});
     });
-    (data.power_timeline?.restart_windows ?? []).forEach(w => {
+    restartWindows.forEach(w => {
       const a = Date.parse(w.start_utc) / 60000, b = Date.parse(w.end_utc) / 60000;
-      if (a < end + 1 && b > start) events.push({kind: 'restart_window', start: Math.floor(a), end: Math.floor(b), count: null});
+      if (a < end + 1 && b >= start) events.push({kind: w.classification ?? 'restart_window',
+        start: Math.floor(a), end: Math.floor(b), count: null, gap: restartGap(w)});
     });
     events.sort((a, b) => b.start - a.start || a.kind.localeCompare(b.kind));
     const publicStats = probes.slice(1, 3), sent = publicStats.reduce((n, p) => n + p.sent, 0), lost = publicStats.reduce((n, p) => n + p.lost, 0);
@@ -103,13 +123,21 @@
     bins.forEach(b => b.value = metric === 'latency' ? quantile(b.values, .5) : metric === 'loss' ? pct(b.sent - b.received, b.sent) : pct(b.ok, b.usable));
     return bins;
   }
+  function restartGap(w) {
+    const seconds = (Date.parse(w.end_utc) - Date.parse(w.start_utc)) / 1000;
+    return `${seconds >= 60 ? Math.floor(seconds / 60) + 'm ' : ''}${seconds % 60}s from ${w.heartbeat_evidence === 'estimated_probe_time' ? 'estimated last' : 'last'} heartbeat to boot`;
+  }
+  function clipIntervals(intervals, start, end) {
+    return (intervals ?? []).map(i => ({...i, start: Math.max(start, Date.parse(i.start_utc) / 60000), end: Math.min(end + 1, Date.parse(i.end_utc) / 60000)})).filter(i => i.start < i.end);
+  }
   function powerInRange(data, start, end) {
     const timeline = data.power_timeline;
-    const clip = intervals => (intervals ?? []).map(i => ({...i, start: Math.max(start, Date.parse(i.start_utc) / 60000), end: Math.min(end + 1, Date.parse(i.end_utc) / 60000)})).filter(i => i.start < i.end);
+    const clip = intervals => clipIntervals(intervals, start, end);
     const router = clip(timeline?.router_intervals);
     const seen = router.filter(i => i.state === 'router_seen').reduce((n, i) => n + i.end - i.start, 0);
     const estimated = router.filter(i => i.evidence === 'estimated_probe_time').reduce((n, i) => n + i.end - i.start, 0);
     return {router, mains: clip(timeline?.mains_intervals), windows: clip(timeline?.restart_windows),
+      plans: clip(timeline?.service_windows),
       markers: (timeline?.restart_markers ?? []).filter(i => { const m = Date.parse(i.utc) / 60000; return m >= start && m < end + 1; }),
       seen, estimated, unknown: end - start + 1 - seen,
       mainsAvailable: timeline?.mains_monitor_available === true};
@@ -305,15 +333,19 @@
     const root = $('power-timeline'), p = powerInRange(data, state.start, state.end);
     root.replaceChildren();
     const left = plot.left, w = plotWidth(), px = x;
-    root.setAttribute('viewBox', `0 0 ${plot.w} 136`);
+    const serviceTrack = p.plans.length > 0;
+    root.setAttribute('viewBox', `0 0 ${plot.w} ${serviceTrack ? 182 : 136}`);
     const instant = utc => utc.replace('T', ' ').replace('Z', ' UTC');
     const defs = svgAdd(root, 'defs', {});
     const estimate = svgAdd(defs, 'pattern', {id: 'heartbeat-estimate', width: 7, height: 7, patternUnits: 'userSpaceOnUse'});
     svgAdd(estimate, 'rect', {width: 7, height: 7, fill: 'var(--success)'});
     svgAdd(estimate, 'circle', {cx: 2, cy: 2, r: 1.2, fill: 'var(--card)'});
-    const hatch = svgAdd(defs, 'pattern', {id: 'restart-hatch', width: 7, height: 7, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(40)'});
-    svgAdd(hatch, 'rect', {width: 7, height: 7, fill: 'var(--warning)', 'fill-opacity': '.15'});
-    svgAdd(hatch, 'line', {x1: 0, x2: 0, y1: 0, y2: 7, stroke: 'var(--warning)', 'stroke-width': 2});
+    const hatchColors = {restart_window: 'var(--warning)', suspected_power_outage: 'var(--destructive)', planned_interruption: 'var(--info)'};
+    for (const [kind, color] of Object.entries(hatchColors)) {
+      const hatch = svgAdd(defs, 'pattern', {id: `hatch-${kind}`, width: 7, height: 7, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(40)'});
+      svgAdd(hatch, 'rect', {width: 7, height: 7, fill: color, 'fill-opacity': '.15'});
+      svgAdd(hatch, 'line', {x1: 0, x2: 0, y1: 0, y2: 7, stroke: color, 'stroke-width': 2});
+    }
     function segment(i, top, fill, title, extraClass = '') {
       const a = i.start, b = i.end;
       const focusStart = extraClass === 'restart-window' ? Math.floor(Date.parse(i.start_utc) / 60000) - 1 : Math.floor(a);
@@ -342,24 +374,32 @@
     });
     if (!p.mainsAvailable) svgAdd(root, 'text', {x: left + 9, y: 90, class: 'mains-unmeasured', 'pointer-events': 'none'}, 'Not measured — no mains monitor');
     p.windows.forEach(i => {
-      const title = `Restart window: ${instant(i.start_utc)} → ${instant(i.end_utc)} · previous boot’s ${i.heartbeat_evidence === 'estimated_probe_time' ? 'estimated' : 'logged'} last heartbeat → known boot · not measured downtime`;
-      segment(i, 30, 'url(#restart-hatch)', title, 'restart-window');
+      const kind = i.classification ?? 'restart_window';
+      const title = `${eventInfo[kind][0]}: ${instant(i.start_utc)} → ${instant(i.end_utc)} · ${restartGap(i)} · not measured downtime`;
+      segment(i, 30, `url(#hatch-${kind === 'short_restart' ? 'restart_window' : kind})`, title, 'restart-window');
     });
     p.markers.forEach(marker => {
       const m = Date.parse(marker.utc) / 60000;
-      const bounded = data.power_timeline.restart_windows.some(i => i.end_utc === marker.utc);
-      const title = `Router restart recorded ${instant(marker.utc)} · ${bounded ? 'restart window available' : 'no bounded restart window'} · cause unknown`;
+      const window = data.power_timeline.restart_windows.find(i => i.end_utc === marker.utc);
+      const title = `Router boot recorded ${instant(marker.utc)} · ${window ? eventInfo[window.classification ?? 'restart_window'][0] : 'no bounded restart window'}`;
       const g = svgAdd(root, 'g', {tabindex: 0, role: 'button', class: 'power-restart', 'aria-label': title, 'data-start': Math.floor(m) - 15, 'data-end': Math.floor(m) + 15});
       g.append(node('title', {}, title));
       svgAdd(g, 'line', {class: 'boot-line', x1: px(m), x2: px(m), y1: 16, y2: 53});
       svgAdd(g, 'path', {d: `M${px(m)-4},13 L${px(m)+4},13 L${px(m)},19 Z`, fill: 'var(--warning)'});
       svgAdd(g, 'rect', {x: px(m) - 5, y: 10, width: 10, height: 44, fill: 'transparent'});
     });
-    chartTicks(root, 121, plot.w < 520 ? 2 : 5);
-    addCursor(root, 30, 96, m => {
+    if (serviceTrack) {
+      svgAdd(root, 'text', {x: left, y: 116, class: 'power-label'}, 'Service windows');
+      p.plans.forEach(i => segment(i, 122, 'var(--info)',
+        `Service window: ${i.label} · ${instant(i.start_utc)} → ${instant(i.end_utc)} (end exclusive)`, 'service-window'));
+    }
+    chartTicks(root, serviceTrack ? 167 : 121, plot.w < 520 ? 2 : 5);
+    addCursor(root, 30, serviceTrack ? 142 : 96, m => {
       const at = list => list.find(i => i.start <= m + .5 && m + .5 < i.end);
+      const window = at(p.windows);
       return tooltipRow('Router heartbeat', heartbeatLabel(at(p.router))) + tooltipRow('Mains power', mainsLabel(at(p.mains)))
-        + (at(p.windows) ? tooltipRow('Restart window', 'Not measured downtime') : '');
+        + (window ? tooltipRow(eventInfo[window.classification ?? 'restart_window'][0], restartGap(window)) : '')
+        + p.plans.filter(i => i.start <= m && m < i.end).map(i => tooltipRow('Service window', i.label)).join('');
     });
     $('power-summary').textContent = `${value(p.seen, 0)} heartbeat minutes · ${value(p.unknown, 0)} unknown`;
     const latestHeartbeat = data.power_timeline?.latest_heartbeat_at;
@@ -484,12 +524,15 @@
     $('analyst-notes').hidden = !data.analysis_notes.length;
   }
   function renderEvents() {
-    const events = current.events.filter(e => (state.filter === 'all' || eventInfo[e.kind][2] === state.filter) && eventInfo[e.kind].join(' ').toLowerCase().includes(state.search.toLowerCase()));
+    const search = state.search.toLowerCase();
+    const events = current.events.filter(e => (state.filter === 'all' || eventInfo[e.kind][2] === state.filter)
+      && (eventInfo[e.kind].join(' ') + (e.label ?? '')).toLowerCase().includes(search));
     $('event-count').textContent = `${events.length.toLocaleString()} episodes`;
     $('event-empty').hidden = events.length > 0;
     $('event-body').innerHTML = events.slice(0, state.limit).map(e => {
-      const [name, detail, category] = eventInfo[e.kind], severity = ['local', 'upstream', 'unclassified'].includes(e.kind) ? 'outage' : category;
-      return `<tr tabindex="0" data-event-start="${e.start}" data-event-end="${e.end}" aria-label="Inspect ${escape(name)} at ${dateLabel(e.start)} UTC"><td>${dateLabel(e.start)}${e.end !== e.start ? '<br>→ ' + dateLabel(e.end) : ''}</td><td><span class="tag-pill ${severity}">${name}</span></td><td>${detail}</td><td>${e.count === null ? '—' : e.count + ' sampling min'}</td><td>↗</td></tr>`;
+      const [name, detail, category] = eventInfo[e.kind], severity = category === 'power' || ['local', 'upstream', 'unclassified'].includes(e.kind) ? 'outage' : category;
+      const evidence = [e.label, e.gap, detail].filter(Boolean).join(' · ');
+      return `<tr tabindex="0" data-event-start="${e.start}" data-event-end="${e.end}" aria-label="Inspect ${escape(name)} at ${dateLabel(e.start)} UTC"><td>${dateLabel(e.start)}${e.end !== e.start ? '<br>→ ' + dateLabel(e.end) : ''}</td><td><span class="tag-pill ${severity}">${name}</span></td><td>${escape(evidence)}</td><td>${e.count === null ? '—' : e.count + ' sampling min'}</td><td>↗</td></tr>`;
     }).join('');
     $('more-events').hidden = events.length <= state.limit;
   }

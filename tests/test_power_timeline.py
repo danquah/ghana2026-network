@@ -89,6 +89,28 @@ class PowerTimelineTest(unittest.TestCase):
         self.assertEqual(p['restart_windows'][0]['state'], 'restart_window')
         self.assertNotIn('downtime', p)
 
+    def test_restart_classification_at_two_minutes(self):
+        for boot_time, expected in [('11:02:09', 'short_restart'), ('11:02:10', 'suspected_power_outage')]:
+            with self.subTest(boot_time=boot_time):
+                p = self.timeline([row(boot='first')],
+                                  f'2026-12-06T10:00:00Z first\n2026-12-06T{boot_time}Z second\n')
+                self.assertEqual(p['restart_windows'][0]['classification'], expected)
+                self.assertEqual(p['mains_intervals'][0]['state'], 'unknown')
+
+    def test_service_window_must_cover_missing_minutes_through_boot(self):
+        _, boots, _, heartbeats = self.load([row(boot='first')],
+                                           '2026-12-06T10:00:00Z first\n2026-12-06T11:03:00Z second\n')
+        for start, end, expected in [
+            ('11:01:00', '11:03:00', 'planned_interruption'),
+            ('11:02:00', '11:04:00', 'suspected_power_outage'),
+            ('11:01:00', '11:02:00', 'suspected_power_outage'),
+        ]:
+            with self.subTest(start=start, end=end):
+                p = r.build_power_timeline(heartbeats, boots, [
+                    dict(start_utc=f'2026-12-06T{start}Z', end_utc=f'2026-12-06T{end}Z', label='Electrical work')
+                ])
+                self.assertEqual(p['restart_windows'][0]['classification'], expected)
+
     def test_estimated_window_endpoint_is_disclosed(self):
         p = self.timeline([row(time='', boot='first', uptime='3610')], '2026-12-06T10:00:00Z first\n2026-12-06T11:01:00Z second\n')
         self.assertEqual(p['restart_windows'][0]['heartbeat_evidence'], 'estimated_probe_time')

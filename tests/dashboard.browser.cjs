@@ -6,7 +6,7 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 const read = name => fs.readFileSync(path.join(__dirname, '../report', name), 'utf8');
 const end = 29942400, stamp = m => new Date(m * 60000).toISOString();
-function html(minutes) {
+function html(minutes, serviceWindows) {
   const start = end - minutes + 1;
   const points = [start, end - 60, end].flatMap(t => [0, 1, 2].map(p => [t, p, 1, 1, 1, 3, 3, 40, 1]));
   if (start < end - 110) points.push([end - 110, 2, 1, 1, 1, 3, 3, 83, 1]);
@@ -20,23 +20,43 @@ function html(minutes) {
       [end - 110, 'down', 'ok', 32], [end - 109, 'up', 'timeout', null]],
     internet_usage: [[Math.floor(end / 1440) - 2, 2e9, 1e9, 45]],
     internet_usage_through: stamp(end - 1),
+    power_timeline: {service_windows: serviceWindows},
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
     diagnostics: {invalid_rows: 0, unresolved_rows: 0, estimated_rows: 0, duplicates: 0}};
   const values = {payload: JSON.stringify(data), css: read('dashboard.css'), script: read('dashboard.js'), generated: stamp(end), latest: stamp(end)};
   return read('template.html').replace(/\{\{(\w+)\}\}/g, (_, key) => values[key]);
 }
-async function dashboard(t, minutes = 45 * 1440, width = 1280) {
+async function dashboard(t, minutes = 45 * 1440, width = 1280, serviceWindows) {
   const browser = await chromium.launch({headless: true, ...(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {}), args: ['--no-sandbox']});
   t.after(() => browser.close());
   const page = await browser.newPage({viewport: {width, height: 900}, timezoneId: 'America/New_York'});
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, [], 'no browser exceptions'));
-  await page.route('http://dashboard.test/**', route => route.fulfill({contentType: 'text/html', body: html(minutes)}));
+  await page.route('http://dashboard.test/**', route => route.fulfill({contentType: 'text/html', body: html(minutes, serviceWindows)}));
   await page.goto('http://dashboard.test/');
   return page;
 }
 const selected = page => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.slice(1))));
+test('planned service shows in the timeline and event filter without claiming mains loss', async t => {
+  const page = await dashboard(t, 600, 1280, [
+    {start_utc: stamp(end - 30), end_utc: stamp(end - 20), label: 'Electrical work <main>'}
+  ]);
+  const track = page.getByRole('button', {name: /^Service window: Electrical work/});
+  assert.equal(await track.isVisible(), true);
+  assert.match(await page.locator('#power-timeline').textContent(), /Not measured — no mains monitor/);
+  await page.locator('#event-filter').selectOption('planned');
+  const types = page.locator('#event-body .tag-pill');
+  assert.deepEqual(await types.allTextContents(), ['Planned service gap', 'Service window']);
+  await page.locator('#event-search').fill('Electrical work <main>');
+  assert.deepEqual(await types.allTextContents(), ['Service window']);
+  assert.match(await page.locator('#event-body').textContent(), /Electrical work <main>/);
+  await track.focus();
+  await page.keyboard.press('Enter');
+  const range = await selected(page);
+  assert.equal(+range.from, end - 30);
+  assert.equal(+range.to, end - 21);
+});
 test('presets update all views immediately, preserve other controls, and support keyboard', async t => {
   const page = await dashboard(t);
   await page.locator('#metric').selectOption('loss');

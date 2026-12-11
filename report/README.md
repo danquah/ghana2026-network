@@ -50,11 +50,29 @@ The `power_timeline` object adds run-length-compressed `router_intervals`, `rest
 - **Events:** consecutive same-kind affected UTC minutes become an episode. Both public paths unanswered plus a responding gateway suggests upstream trouble; all three unanswered suggests local-link trouble; a missing gateway leaves the cause unclassified. Neither proves a power cut. A single target failing remains a path issue. DNS/HTTPS failures are separate. A missing-data event means no usable ICMP observations, not internet downtime. Counts are affected sampling minutes, not outage start/end measurements.
 - **Probe history:** block color shows the worst observed result, not a failure lasting the whole block. Stripes identify incomplete ping coverage. DNS/HTTPS normally run every five minutes and do not have a one-minute coverage expectation. Bodil and the website share a host; they are not independent providers.
 - **Router heartbeat:** any complete CSV row with valid boot/time metadata counts, even when every probe fails, a check is skipped, or network measurement fields cannot be imported. Group into UTC minutes, preferring logged over estimated times in the same minute. No row means unknown, including pre-installation periods. Delayed uploads regenerate those intervals. Green is not continuous uptime or mains availability, and no outage duration is computed.
-- **Restart windows:** pair each known restart with the last dated heartbeat of the immediately preceding boot in boot-log order. Do not skip over an intervening undated boot or use a different boot's last observation. Missing endpoints yield a point marker only. Windows overlay the router track without replacing its heartbeat evidence or altering mains state.
+- **Restart windows:** pair each known restart with the last dated heartbeat of the immediately preceding boot in boot-log order. Less than two minutes from heartbeat to boot is a **Short router restart**; two minutes or more is a **Suspected power outage** unless a service window covers the gap through the boot. The reported times bound the evidence, not the actual power cut. Missing endpoints yield a boot marker only. Windows overlay the router track without changing mains state; `power_timeline.restart_windows[].classification` supplies the event label.
 - **Boots:** deduplicate by boot ID before publishing dates. The first recorded boot is the baseline even if undated; only later known-time boots count as observed restarts. Unknown-time boots remain a count, not an invented date. No confirmed mains-outage count or power-off duration is calculated.
 - **Clock/data quality:** timestamp unsynced rows only if a matching known boot time allows boot-time-plus-uptime reconstruction. Disclose estimated, unresolvable, invalid, and duplicate rows. Import complete CSV lines only; validate schema, numeric fields, packet counts, results and timestamps. Flag telemetry over two hours behind at build time, and builds over six hours old in the browser.
 
 Sequential probes can cross UTC minute boundaries. This conservatively lowers paired coverage rather than manufacturing an outage. A future collector cycle ID would improve pairing. Client Wi-Fi reception and actual mains power are not measured.
+
+## Plan service windows
+
+Add a window to [`service-windows.json`](service-windows.json) before work starts, or add it later to annotate history:
+
+```json
+[
+  {
+    "start_utc": "2026-12-06T10:00:00Z",
+    "end_utc": "2026-12-06T10:30:00Z",
+    "label": "Electrical service"
+  }
+]
+```
+
+Use whole UTC minutes. The start is inclusive and the end is exclusive. Labels and times are public. The next dashboard build reads the file; use `--service-windows PATH` to preview a different file locally.
+
+Service windows appear below the power tracks and under **Events → Planned service**. Missing ping minutes inside a window become **Planned service gap** events (`planned_gap` in `summary.json`); minutes outside stay unclassified gaps. A suspected outage becomes a **Planned interruption** if one service window covers the interval from the first missing minute through the boot. Coverage, probe failures, boot records, and mains evidence do not change. The declared windows are exported as `power_timeline.service_windows`.
 
 ## Build and tests
 

@@ -22,7 +22,7 @@ Build the timeline from the `network-quality/` CSV files and `boot-history.log` 
 
 1. Use each complete row's `utc`, `boot_id`, and `uptime_s`. If `utc` is blank, estimate it from the dated boot with the same ID plus uptime. Mark estimates. If no dated boot exists, count the sample but do not place it on the timeline.
 2. Group rows into one-minute UTC intervals. Mark an interval green if it has at least one heartbeat, regardless of the probe result. Prefer a logged time over an estimate in the same minute. Mark intervals with no heartbeat gray. Recalculate them when delayed uploads arrive.
-3. Place a restart marker at each known boot after the initial boot. If the preceding boot has a dated heartbeat before the new boot, shade the time between that heartbeat and the new boot as a restart window. Do not count the window as downtime.
+3. Place a restart marker at each known boot after the initial boot. Shade the interval from the last heartbeat of the preceding boot to the new boot. Label intervals shorter than two minutes **Short router restart**. Label longer intervals, including exactly two minutes, **Suspected power outage**. A declared service window that covers the gap through the boot makes it a **Planned interruption** instead. None of these labels confirms mains loss or measures downtime.
 
 ### Downstream data
 
