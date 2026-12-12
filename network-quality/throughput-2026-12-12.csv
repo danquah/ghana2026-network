@@ -53,3 +53,6 @@ utc,direction,result,bytes,duration_ms
 2026-12-12T17:10:00Z,,started,,
 2026-12-12T17:10:00Z,down,ok,2000000,2633.938
 2026-12-12T17:10:00Z,up,ok,2000000,2318.912
+2026-12-12T18:10:00Z,,started,,
+2026-12-12T18:10:00Z,down,request_error,0,
+2026-12-12T18:10:00Z,up,request_error,0,
