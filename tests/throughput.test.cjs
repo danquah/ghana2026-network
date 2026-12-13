@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
 const {once} = require('node:events');
+const {request} = require('node:http');
 const path = require('node:path');
 
 const token = 'a'.repeat(64);
@@ -23,8 +24,21 @@ test('endpoint bounds both transfers and requires authorization', {timeout: 5000
   assert.equal(download.status, 200);
   assert.equal((await download.arrayBuffer()).byteLength, 2_000_000);
 
-  const upload = size => fetch(`${base}/upload`, {method: 'PUT', headers, body: Buffer.alloc(size)});
-  assert.equal((await upload(2_000_001)).status, 413);
-  assert.equal((await upload(10)).status, 413);
-  assert.equal((await upload(2_000_000)).status, 204);
+  // Invalid lengths must be rejected before the body is sent. Writing it can
+  // race the server closing the connection and produce EPIPE instead of 413.
+  for (const size of [2_000_001, 10]) {
+    const req = request(`${base}/upload`, {
+      method: 'PUT', headers: {...headers, 'Content-Length': size},
+    });
+    try {
+      req.flushHeaders();
+      const [response] = await once(req, 'response', {signal: t.signal});
+      assert.equal(response.statusCode, 413);
+    } finally {
+      req.destroy();
+    }
+  }
+
+  const upload = await fetch(`${base}/upload`, {method: 'PUT', headers, body: Buffer.alloc(2_000_000)});
+  assert.equal(upload.status, 204);
 });
