@@ -25,8 +25,11 @@ The MTN bundle costs GHS 838 for 576.75 GB (about GHS 1.45 per GB).
 | 26 Nov      | 957.92            | 288.38             | 10 Dec 2026       |
 | 2 Dec       | 957.92            | 153.51             | 10 Dec 2026       |
 | 9 Dec       | 957.92            | 43.96              | 10 Dec 2026       |
+| 15 Dec      | 911.24            | Not shown          | —                 |
 
-The bonus balance fell by 134.87 GB from 26 Nov to 2 Dec, then by 109.55 GB from 2 to 9 Dec. The main balance did not change. Record top-ups and expiry separately; a balance drop at expiry is not usage.
+The bonus balance fell by 134.87 GB from 26 Nov to 2 Dec, then by 109.55 GB from 2 to 9 Dec. The main balance did not change during these intervals.
+
+From 9 to 15 Dec, the main balance fell by 46.68 GB. We do not know how much of the 43.96 GB bonus was used before it expired on 10 Dec. The chart excludes this interval. Use later readings to estimate usage for these six days.
 
 ### Estimated daily usage
 
