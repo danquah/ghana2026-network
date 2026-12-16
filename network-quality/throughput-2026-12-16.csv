@@ -62,3 +62,6 @@ utc,direction,result,bytes,duration_ms
 2026-12-16T20:10:00Z,,started,,
 2026-12-16T20:10:00Z,down,timeout,0,
 2026-12-16T20:10:00Z,up,timeout,1638400,17173.425
+2026-12-16T21:10:00Z,,started,,
+2026-12-16T21:10:00Z,down,request_error,0,
+2026-12-16T21:10:00Z,up,request_error,0,
