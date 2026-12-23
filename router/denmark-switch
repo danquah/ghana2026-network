@@ -1,0 +1,6 @@
+#!/bin/sh
+case "$1" in
+    on)  exec /etc/init.d/denmark start ;;
+    off) exec /etc/init.d/denmark stop ;;
+    *)   exit 1 ;;
+esac

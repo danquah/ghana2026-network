@@ -23,6 +23,30 @@ Approve the key request in 1Password if prompted. The private key stays in 1Pass
 
 The 4 December 2026 session set `User root` for `Host 192.168.10.1` in the Mac's `~/.ssh/config` and verified key login. The Beryl reported OpenWrt `22.03.4`. To check the running version, use `ubus call system board` on the Beryl.
 
+## Denmark switch
+
+- **Off:** Wi-Fi and LAN devices use MTN.
+- **On:** New IPv4 connections use the Danish Tailscale exit after a successful check. Router traffic, including monitoring and the router's DNS resolver, stays on MTN. This Beryl has no IPv6 internet route.
+- **Exit unavailable:** Devices use MTN and expose the Ghana IP. The Beryl checks the exit every 30 seconds while on. An open connection can break when the route changes.
+
+The Beryl reads the switch at startup. Leave the microSD card installed. Do not assign another function to the switch in the GL.iNet UI.
+
+| Light | Meaning |
+| --- | --- |
+| Steady white | Direct MTN connection |
+| Slow blue blink | Connecting to Denmark |
+| Steady blue | Danish exit verified and routing active |
+| Fast blue blink | Exit unavailable. Devices use MTN. |
+| White blink | Neither internet check replied. |
+
+The light shows the last check. The router checks the Danish exit every 30 seconds. Without a verified exit, it checks two public addresses every 15 seconds until one replies.
+
+With the switch off, use `ssh -at root@192.168.10.1 denmark` to test one device. Press Enter to stop. The switch takes priority.
+
+To limit the switch to specific devices, reserve their LAN addresses in DHCP. With the switch off, edit `/etc/config/denmark` on the Beryl. Keep `exit_node` unchanged. In `config routing 'routing'`, set `option scope 'selected'` and add one `list client '192.168.10.42'` line per device. Set `option scope 'all'` to include all devices again. Turn the switch on to apply the change.
+
+The installed [switch handler](router/denmark-switch), [startup service](router/denmark.init) and [routing command](router/denmark) use the Beryl's `beryl-ts` service.
+
 ## Monitoring
 
 - [Power outage monitoring](power-outage-monitoring.md): Boot history, checks, and limits.

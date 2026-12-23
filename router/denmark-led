@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+white=/sys/class/leds/white:system
+blue=/sys/class/leds/blue:run
+
+show() {
+    echo 0 > "$white/brightness"
+    echo 0 > "$blue/brightness"
+    case "$1" in
+        direct) echo 255 > "$white/brightness"; return ;;
+        verified) echo 255 > "$blue/brightness"; return ;;
+        offline) led=$white; delay=500 ;;
+        connecting) led=$blue; delay=750 ;;
+        fallback) led=$blue; delay=150 ;;
+    esac
+    echo timer > "$led/trigger"
+    echo "$delay" > "$led/delay_on"
+    echo "$delay" > "$led/delay_off"
+}
+
+online() {
+    ping -4 -q -c 1 -s 17 -W 2 -w 2 8.8.8.8 >/dev/null 2>&1 ||
+        ping -4 -q -c 1 -s 17 -W 2 -w 2 195.201.171.166 >/dev/null 2>&1
+}
+
+last=
+next=0
+internet=no
+while :; do
+    read -r up _ < /proc/uptime
+    now=${up%%.*}
+    state=direct
+    if [ -s /var/run/denmark-led ] && read -r pid status stamp < /var/run/denmark-led; then
+        state=fallback
+        if kill -0 "$pid" 2>/dev/null && [ "$((now - stamp))" -lt 65 ]; then
+            state=$status
+        fi
+    fi
+
+    if [ "$state" = verified ]; then
+        next=0
+    else
+        if [ "$now" -ge "$next" ]; then
+            if online; then internet=yes; else internet=no; fi
+            next=$((now + 15))
+        fi
+        [ "$internet" = yes ] || state=offline
+    fi
+    if [ "$last" != "$state" ]; then
+        show "$state"
+        last=$state
+    fi
+    sleep 1
+done

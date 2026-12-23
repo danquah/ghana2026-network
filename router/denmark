@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+set -f
+
+indicate() {
+    local up
+    read -r up _ < /proc/uptime
+    if ! printf '%s %s %s\n' "$$" "$1" "${up%%.*}" > /var/run/denmark-led.new ||
+        ! mv /var/run/denmark-led.new /var/run/denmark-led; then
+        logger -t denmark 'Cannot update LED state'
+    fi
+}
+
+# The switch owns the tunnel. A temporary SSH session yields to it.
+exec 9>/var/lock/denmark.lock
+case "${1-}" in
+    --switch)
+        flock 9
+        indicate connecting
+        trap 'rm -f /var/run/denmark-led; exit 0' HUP INT TERM
+        scope=$(uci -q get denmark.routing.scope)
+        case "$scope" in
+            all) clients=all ;;
+            selected) clients=$(uci -q get denmark.routing.client) ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    '')
+        if ! [ -t 0 ] || ! flock -n 9; then
+            echo 'Use ssh -t with the switch off.'
+            exit 1
+        fi
+        scope=selected
+        clients=${SSH_CONNECTION%% *}
+        ;;
+    *) exit 1 ;;
+esac
+
+if [ "$scope" = selected ]; then
+    [ -n "$clients" ] || exit 1
+    for client in $clients; do
+        host=${client##*.}
+        if [ "${client%.*}" != 192.168.10 ] || ! [ "$host" -ge 2 ] ||
+            ! [ "$host" -le 254 ] || [ "${host#0}" != "$host" ]; then
+            echo "Invalid LAN client: $client" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ "${1-}" != --switch ]; then
+    indicate connecting
+    trap 'rm -f /var/run/denmark-led' EXIT
+fi
+
+exit_node=$(uci -q get denmark.routing.exit_node)
+[ -n "$exit_node" ] || exit 1
+cd /mnt/mmcblk0p1/tailscale
+sha256sum -c /etc/tailscale/checksums
+
+direct() {
+    while ip -4 rule del pref 1201 iif br-lan lookup 52 2>/dev/null; do :; done
+    for chain in forward srcnat; do
+        nft -a list chain inet fw4 "$chain" | awk '/comment "beryl-denmark"/ {print $NF}' |
+        while read -r handle; do
+            nft delete rule inet fw4 "$chain" handle "$handle"
+        done
+    done
+}
+
+cleanup() {
+    set +e
+    [ -z "${timer-}" ] || kill "$timer" 2>/dev/null
+    direct
+    rm -f /var/run/denmark-led
+    if ! timeout 8 ./tailscale set --exit-node=; then
+        /etc/init.d/beryl-ts stop
+    fi
+    ip -4 rule del pref 1200 oif tailscale0 lookup 52 2>/dev/null
+    ip -4 rule del pref 1360 lookup main
+    logger -t denmark 'Direct MTN routing'
+}
+
+route_clients() {
+    nft -f - <<EOF
+insert rule inet fw4 forward iifname "br-lan" oifname "tailscale0" ip daddr != 100.64.0.0/10 accept comment "beryl-denmark"
+insert rule inet fw4 forward iifname "br-lan" oifname "tailscale0" tcp flags syn tcp option maxseg size set rt mtu comment "beryl-denmark"
+insert rule inet fw4 srcnat iifname "br-lan" oifname "tailscale0" masquerade comment "beryl-denmark"
+EOF
+    for client in $clients; do
+        ip -4 rule add pref 1201 from "$client" iif br-lan lookup 52
+    done
+    logger -t denmark "Danish exit active for $clients"
+}
+
+probe() {
+    curl -q -4fsS --interface tailscale0 --max-time 10 https://www.cloudflare.com/cdn-cgi/trace |
+        grep -q '^loc=DK'
+}
+
+# Prefer the main table over Tailscale's catch-all (1370), even if a power
+# cut left the exit selected. Only the probe and selected clients bypass it.
+direct
+if ! ip -4 rule show pref 1360 | grep -q 'lookup main'; then
+    ip -4 rule add pref 1360 lookup main
+fi
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+if ! /etc/init.d/beryl-ts running; then
+    /etc/init.d/beryl-ts start
+    sleep 4
+fi
+ip -4 rule del pref 1200 oif tailscale0 lookup 52 2>/dev/null || :
+ip -4 rule add pref 1200 oif tailscale0 lookup 52
+./tailscale set --exit-node="$exit_node" --exit-node-allow-lan-access=true
+sleep 2
+
+active=starting
+while :; do
+    if probe; then
+        # A firewall reload can remove our rules while the tunnel stays up.
+        if [ "$active" != yes ] || ! nft list chain inet fw4 forward | grep -q 'beryl-denmark'; then
+            direct
+            route_clients
+            [ "${1-}" = --switch ] || echo "Denmark active for $clients. Press Enter to stop."
+        fi
+        active=yes
+        indicate verified
+    else
+        if [ "$active" != no ]; then
+            direct
+            logger -t denmark 'Danish exit unavailable. Using MTN.'
+            active=no
+            indicate fallback
+        fi
+        [ "${1-}" = --switch ] && /etc/init.d/beryl-ts running || exit 1
+    fi
+
+    if [ "${1-}" = --switch ]; then
+        sleep 30 &
+        timer=$!
+        wait "$timer"
+        timer=
+        continue
+    fi
+
+    for _ in 1 2 3 4 5 6; do
+        # BusyBox ash supports timed reads.
+        # shellcheck disable=SC3045
+        if read -r -t 5 _ || /etc/init.d/denmark running; then exit 0; fi
+    done
+done
