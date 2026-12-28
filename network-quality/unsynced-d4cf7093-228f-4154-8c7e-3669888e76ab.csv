@@ -1,0 +1,6 @@
+utc,boot_id,uptime_s,probe,target,address,result,sent,received,rtt_avg_ms,duration_ms,http_status
+,d4cf7093-228f-4154-8c7e-3669888e76ab,47.46,icmp,192.168.0.1,192.168.0.1,ok,3,3,2.104,,
+,d4cf7093-228f-4154-8c7e-3669888e76ab,51.59,icmp,8.8.8.8,8.8.8.8,timeout,3,0,,,
+,d4cf7093-228f-4154-8c7e-3669888e76ab,55.67,icmp,bodil.flab.dk,195.201.171.166,timeout,3,0,,,
+,d4cf7093-228f-4154-8c7e-3669888e76ab,55.79,dns,danquah.dk,192.168.50.3,ok,,,,50,
+,d4cf7093-228f-4154-8c7e-3669888e76ab,55.83,https,danquah.dk,,clock_unsynced,,,,,
