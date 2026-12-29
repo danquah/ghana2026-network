@@ -26,21 +26,26 @@ The MTN bundle costs GHS 838 for 576.75 GB (about GHS 1.45 per GB).
 | 2 Dec       | 957.92            | 153.51             | 10 Dec 2026       |
 | 9 Dec       | 957.92            | 43.96              | 10 Dec 2026       |
 | 15 Dec      | 911.24            | Not shown          | —                 |
+| 29 Dec      | 751.6             | Not shown          | —                 |
 
 The bonus balance fell by 134.87 GB from 26 Nov to 2 Dec, then by 109.55 GB from 2 to 9 Dec. The main balance did not change during these intervals.
 
 From 9 to 15 Dec, the main balance fell by 46.68 GB. We do not know how much of the 43.96 GB bonus was used before it expired on 10 Dec. The chart excludes this interval. Use later readings to estimate usage for these six days.
 
+From 15 to 29 Dec, the balance fell by 159.64 GB. We used no data while away, from about 09:00 UTC on 17 Dec until we switched the router on at 14:27 UTC on 21 Dec. This absence started before the recorded router service window. Excluding these 4 days, 5 hours and 27 minutes gives about 9.77 days at home, or **16.3 GB/day**.
+
+At 16.3 GB/day, the 751.6 GB left on 29 Dec should last about 46 days at home. If we use no data during the planned trips on 14–18 Jan and 5–9 Feb 2027 (four days each), the balance should last until about **21 Feb 2027**.
+
 ### Estimated daily usage
 
 ```mermaid
 xychart-beta
-    x-axis ["26 Nov–2 Dec", "2–9 Dec"]
+    x-axis ["26 Nov–2 Dec", "2–9 Dec", "15–29 Dec"]
     y-axis "GB/day" 0 --> 30
-    bar [22.5, 15.7]
+    bar [22.5, 15.7, 16.3]
 ```
 
-Each bar divides the balance drop by the number of calendar days between snapshots. It is not a daily reading. Omit intervals where a top-up or bonus expiry hides how much data was used.
+Each bar divides the balance drop by the days between snapshots, less any time away with no data use. It is not a daily reading. Omit intervals where a top-up or bonus expiry hides how much data was used.
 
 ## Throughput pilot
 
