@@ -86,6 +86,14 @@ Install the service as `/etc/init.d/internet-usage` and [the sampler](router/log
 
 Samples go to `network-quality/usage-YYYY-MM-DD.csv` on microSD and use the existing hourly upload. The dashboard shows download, upload, total and measured minutes by UTC day. It does not estimate missing intervals or traffic lost across a counter reset. MTN snapshots remain the billing reference.
 
+### Device rankings
+
+Install [device-snapshot](router/device-snapshot) as `/usr/sbin/device-snapshot` (executable). The WAN sampler saves a device reading at each UTC hour. Schedule the hourly upload at `:01` so it includes the reading. Each `devices-YYYY-MM-DDTHH.csv` starts with the WAN epoch, download and upload bytes. Other rows contain the device number, download and upload bytes.
+
+Keep `/mnt/mmcblk0p1/device-aliases.json` private. The array position is the device number, starting at 1. Edit names only. A new MAC address gets a new number. Do not reorder or delete entries.
+
+Select a UTC day or compare complete hours in the selected range. Shares use the sum of device bytes. The WAN total covers the same hours. Router traffic, VPN overhead and differences in what the counters measure can cause a difference. The dashboard skips missing hours, WAN resets and decreasing device counters. It cannot recover traffic before the first reading.
+
 ## Collector
 
 The enabled OpenWrt service is `/etc/init.d/network-quality`. It starts `/usr/sbin/log-network-quality` at boot. Local copies: [collector](router/log-network-quality) and [init script](router/network-quality.init).
@@ -120,7 +128,7 @@ The [network dashboard](report/README.md) builds an interactive historical explo
 
 ## Export and analysis
 
-The Beryl pushes complete rows to the repository's `telemetry` branch at the start of each UTC hour. The branch contains the daily and unsynced CSVs under `network-quality/` and the [boot history](power-outage-monitoring.md) in `boot-history.log`. The upload does not stop or wait for the collector. If GitHub is unreachable, the next scheduled run retries. The microSD files are the source of record.
+The Beryl pushes complete rows to the repository's `telemetry` branch at `:01` each UTC hour. The branch contains the daily, hourly and unsynced CSVs under `network-quality/` and the [boot history](power-outage-monitoring.md) in `boot-history.log`. The upload does not stop or wait for the collector. If GitHub is unreachable, the next scheduled run retries. The microSD files are the source of record.
 
 The [upload script](router/push-monitoring) runs as `/usr/sbin/push-monitoring` from root's crontab. It uses `/mnt/mmcblk0p1/.monitoring-upload` as a Git work tree. Keep the Beryl's write deploy key in `/root/.ssh` and out of Git and microSD. To check the upload:
 

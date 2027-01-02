@@ -109,7 +109,7 @@ def load(data, now):
     samples, seen, heartbeats = [], set(), {}
     diagnostics = {'invalid_rows': 0, 'unresolved_rows': 0, 'estimated_rows': 0, 'duplicates': 0}
     for path in sorted((data / 'network-quality').glob('*.csv')):
-        if path.name.startswith(('throughput-', 'usage-')):
+        if path.name.startswith(('throughput-', 'usage-', 'devices-')):
             continue
         text = complete_lines(path)
         reader = csv.DictReader(io.StringIO(text))
@@ -445,6 +445,40 @@ def load_usage(data, now):
     return [[day, *values] for day, values in sorted(totals.items())], through
 
 
+def load_devices(data, now):
+    hours = []
+    previous = None
+    for path in sorted((data / 'network-quality').glob('devices-????-??-??T??.csv')):
+        time = timestamp(path.stem[8:] + ':00:00Z')
+        if not time or time > now:
+            continue
+        rows = csv.reader(io.StringIO(complete_lines(path)))
+        wan = next(rows, [])
+        if (len(wan) != 3 or not re.fullmatch(r'[a-f0-9-]{36}', wan[0])
+                or not all(re.fullmatch('[0-9]{1,20}', v) for v in wan[1:])):
+            continue
+        clients = {}
+        for row in rows:
+            if (len(row) != 3 or not re.fullmatch('[1-9][0-9]{0,5}', row[0])
+                    or not all(re.fullmatch('[0-9]{1,20}', v) for v in row[1:])):
+                continue
+            clients[int(row[0])] = (int(row[1]), int(row[2]))
+        down, up = map(int, wan[1:])
+        if previous and clients:
+            start, epoch, rx, tx, old = previous
+            if (time - start == timedelta(hours=1) and epoch == wan[0]
+                    and down >= rx and up >= tx and old):
+                changes = []
+                for key in sorted(clients.keys() & old.keys()):
+                    a, b = clients[key]
+                    x, y = old[key]
+                    if a >= x and b >= y and (a != x or b != y):
+                        changes.append([key, a - x, b - y])
+                hours.append([minute(start), down - rx + up - tx, changes])
+        previous = time, wan[0], down, up, clients
+    return hours
+
+
 def generate(data, output, now, *, service_path=None):
     service_windows = load_service_windows(service_path or Path(__file__).with_name('service-windows.json'))
     service_minutes = [(minute(timestamp(w['start_utc'])), minute(timestamp(w['end_utc']))) for w in service_windows]
@@ -470,6 +504,7 @@ def generate(data, output, now, *, service_path=None):
                    diagnostics=diagnostics, windows=windows, history=build_history(samples),
                    power_timeline=power_timeline, analysis_notes=notes,
                    throughput=load_throughput(data, now),
+                   device_hours=load_devices(data, now),
                    internet_usage=usage, internet_usage_through=usage_through,
                    boots=dict(known_times=[iso(t) for t in sorted(t for t in boots.values() if t)],
                               baseline_at=iso(next(iter(boots.values()), None)),

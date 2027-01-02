@@ -196,6 +196,20 @@ class ReportTest(unittest.TestCase):
         ])
         self.assertEqual(payload['diagnostics']['invalid_rows'], 0)
 
+    def test_device_hours_cross_midnight_but_not_resets_or_gaps(self):
+        net = self.root / 'network-quality'
+        for hour, epoch, count, rows in [
+            ('05T23', 'a', 10, '1,200,10\n2,500,80\n'),
+            ('06T00', 'a', 60, '1,230,20\n2,10,0\n3,500,40\n'),
+            ('06T01', 'b', 90, '1,250,50\n'),
+            ('06T03', 'b', 110, '1,300,60\n'),
+        ]:
+            (net / f'devices-2026-12-{hour}.csv').write_text(
+                f'{epoch * 36},{count},10\n{rows}private-name,30,10\n')
+        payload = r.generate(self.root, self.root / 'site', NOW)
+        start = r.minute(r.timestamp('2026-12-05T23:00:00Z'))
+        self.assertEqual(payload['device_hours'], [[start, 50, [[1, 30, 10]]]])
+
     def test_daily_usage_excludes_counter_resets_and_missing_intervals(self):
         epoch = '00000000-0000-0000-0000-000000000001'
         new_epoch = '00000000-0000-0000-0000-000000000002'

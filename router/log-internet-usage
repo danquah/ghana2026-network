@@ -44,7 +44,17 @@ main() {
     if [ ! -s "$file" ]; then
         append "$header" && sync || return 1
     fi
-    append "$stamp,$row"
+    append "$stamp,$row" || return 1
+
+    case "$stamp" in
+        *:00:00Z)
+            umask 077
+            file=devices-${stamp%:00:00Z}.csv
+            [ ! -f "$file" ] || return 0
+            ubus call gl-clients list | /usr/sbin/device-snapshot "$row" > "$file.tmp" &&
+                sync && mv "$file.tmp" "$file" && sync
+            ;;
+    esac
 }
 
 main || { logger -t internet-usage 'could not save usage counters'; exit 1; }

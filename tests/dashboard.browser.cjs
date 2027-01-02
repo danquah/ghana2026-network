@@ -20,6 +20,8 @@ function html(minutes, serviceWindows) {
       [end - 110, 'down', 'ok', 32], [end - 109, 'up', 'timeout', null]],
     internet_usage: [[Math.floor(end / 1440) - 2, 2e9, 1e9, 45]],
     internet_usage_through: stamp(end - 1),
+    device_hours: [[end - 60, 4e9, [[1, 1e9, 0], [2, 1e9, 1e9]]],
+      [end - 1500, 5e9, [[1, 4e9, 0]]]],
     power_timeline: {service_windows: serviceWindows},
     boots: {known_times: [stamp(start - 1440)], unknown_time_count: 0}, analysis_notes: [],
     diagnostics: {invalid_rows: 0, unresolved_rows: 0, estimated_rows: 0, duplicates: 0}};
@@ -38,6 +40,15 @@ async function dashboard(t, minutes = 45 * 1440, width = 1280, serviceWindows) {
   return page;
 }
 const selected = page => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.slice(1))));
+test('device ranking changes with the UTC day', async t => {
+  const page = await dashboard(t);
+  await page.getByRole('button', {name: '7d', exact: true}).click();
+  const first = page.locator('#device-body tr').first();
+  assert.match(await first.innerText(), /Device 01.*5.00 GB/);
+  await page.locator('#device-day').selectOption({index: 1});
+  assert.match(await first.innerText(), /Device 02.*2.00 GB.*66.7%/);
+  assert.match(await page.locator('#device-summary').textContent(), /Devices 3.00 GB · Uplink 4.00 GB/);
+});
 test('planned service shows in the timeline and event filter without claiming mains loss', async t => {
   const page = await dashboard(t, 600, 1280, [
     {start_utc: stamp(end - 30), end_utc: stamp(end - 20), label: 'Electrical work <main>'}

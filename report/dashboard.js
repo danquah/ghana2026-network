@@ -209,7 +209,45 @@
     renderPlots(); renderUsage(); renderAvailability(); renderProbes(); renderAnalysis(); renderEvents();
     try { history.replaceState(null, '', '#' + new URLSearchParams({from: state.start, to: state.end, metric: state.metric, probes: [...state.selected].join(',')})); } catch (_) { /* srcdoc/file previews can disallow history changes */ }
   }
+  const deviceDay = $('device-day');
+  deviceDay.onchange = renderDevices;
+  function renderDevices() {
+    const hours = (data.device_hours ?? []).filter(([start]) =>
+      start >= state.start && start + 59 <= state.end);
+    const dayOf = start => date(start).toISOString().slice(0, 10);
+    const days = new Set(hours.map(([start]) => dayOf(start)));
+    const selected = deviceDay.value;
+    deviceDay.replaceChildren(new Option('Selected range', ''), ...[...days].sort().reverse().map(day => new Option(day, day)));
+    if (days.has(selected)) deviceDay.value = selected;
+    const totals = new Map();
+    let count = 0, wan = 0, total = 0;
+    for (const [start, bytes, clients] of hours) {
+      if (deviceDay.value && dayOf(start) !== deviceDay.value) continue;
+      count++;
+      wan += bytes;
+      for (const [id, down, up] of clients) {
+        const entry = totals.get(id) ?? {id, down: 0, up: 0, sum: 0};
+        entry.down += down;
+        entry.up += up;
+        entry.sum += down + up;
+        total += down + up;
+        totals.set(id, entry);
+      }
+    }
+    const size = n => n >= 1e9 ? value(n / 1e9, 2, ' GB') : n > 0 && n < 10000 ? '<0.01 MB' : value(n / 1e6, 2, ' MB');
+    $('device-summary').textContent = count
+      ? `${count} h measured · Devices ${size(total)} · Uplink ${size(wan)}`
+      : 'No complete device measurements in this range.';
+    $('device-table').hidden = !totals.size;
+    $('device-body').replaceChildren(...[...totals.values()].sort((a, b) => b.sum - a.sum).map(entry => {
+      const row = document.createElement('tr');
+      for (const label of [`Device ${String(entry.id).padStart(2, '0')}`, size(entry.down), size(entry.up),
+        size(entry.sum), value(100 * entry.sum / total, 1, '%')]) row.insertCell().textContent = label;
+      return row;
+    }));
+  }
   function renderUsage() {
+    renderDevices();
     const days = (data.internet_usage ?? []).filter(([day]) =>
       day >= Math.floor(state.start / 1440) && day <= Math.floor(state.end / 1440));
     $('usage-empty').hidden = days.length > 0;

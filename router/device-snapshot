@@ -1,0 +1,38 @@
+#!/usr/bin/lua
+local json = require('luci.jsonc')
+local clients = assert(json.parse(io.read('*a')).clients)
+assert(next(clients))
+local path = '../device-aliases.json'
+local entries, ids = {}, {}
+local file, err, code = io.open(path)
+if file then
+    entries = assert(json.parse(file:read('*a')))
+    file:close()
+    for id, entry in ipairs(entries) do ids[entry.mac] = id end
+else
+    assert(code == 2, err)
+end
+
+local changed = false
+for _, client in pairs(clients) do
+    local mac = client.mac:lower()
+    if not ids[mac] then
+        local name = client.name or ''
+        if name == '' then name = 'Unknown' end
+        entries[#entries + 1] = {mac = mac, name = name}
+        ids[mac] = #entries
+        changed = true
+    end
+end
+if changed then
+    local out = assert(io.open(path .. '.tmp', 'w'))
+    assert(out:write(json.stringify(entries), '\n'))
+    assert(out:close())
+    assert(os.rename(path .. '.tmp', path))
+end
+
+-- Only the WAN epoch, counters and numeric aliases leave the router.
+print(assert(arg[1]))
+for _, client in pairs(clients) do
+    print(string.format('%d,%.0f,%.0f', ids[client.mac:lower()], client.total_rx, client.total_tx))
+end
